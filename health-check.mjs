@@ -91,7 +91,7 @@ const MAX_SITE_ADDRESSES = 40;
 // has bitten the project (the dead Stalled filter, the watermarked CARTO tiles), and the
 // first where the probe already existed and its answer was simply discarded.
 // Markers sit around 5,900 and charts at 13; these are collapse detectors, not drift alarms.
-const EXPECT_MAP = { markers: 1000, sites: 1000 };
+const EXPECT_MAP = { markers: 1000, sites: 1000, drawn: 1 };
 const EXPECT_ANALYTICS = { charts: 8 };
 
 // How stale the embedded data may get before it counts as a failure. REZONE_FETCHED and
@@ -318,8 +318,32 @@ for (let i = 0; i < 900; i++) {
 }
 
 // Exercise map and analytics too — a grid-only check misses most of the app.
-let mapState = null, analyticsState = null;
+let mapState = null, analyticsState = null, uiState = null;
+// Text that should never reach a reader. Free-text descriptions are stripped first: an
+// applicant is allowed to write "undefined" in one.
+const BAD_TEXT = `(el => { if (!el) return null; const c = el.cloneNode(true);
+  c.querySelectorAll(".card-desc,.modal-desc,.rp-desc,canvas").forEach(n => n.remove());
+  const m = c.textContent.match(/.{0,30}(undefined|NaN|\\bnull\\b).{0,30}/); return m ? m[0].trim() : null; })`;
 if (interactive) {
+  // Click one thing. Until 2026-12-01 this file never did, and builds with the details
+  // window throwing on every open, or every card address reading "undefined", exited 0.
+  uiState = await evaluate(`(() => {
+    const out = { gridBad: ${BAD_TEXT}(document.getElementById("grid-view")),
+      blankAddresses: [...document.querySelectorAll("#grid-view .card-address")].filter(e => !e.textContent.trim()).length };
+    const btn = document.querySelector("#grid-view .card-details");
+    if (!btn) return out;
+    out.pn = btn.dataset.pn;
+    btn.click();
+    const bd = document.getElementById("modal-backdrop"), body = document.getElementById("modal-body");
+    out.modalOpen = bd.classList.contains("open");
+    out.modalHasPermit = body.textContent.includes(out.pn);
+    out.modalBad = ${BAD_TEXT}(body);
+    out.focusInModal = bd.contains(document.activeElement);
+    body.querySelector(".modal-close")?.click();
+    out.modalClosed = !bd.classList.contains("open");
+    return out;
+  })()`).catch(e => ({ error: String(e.message || e) }));
+
   await evaluate(`(()=>{setView("map");return true})()`).catch(() => {});
   for (let i = 0; i < 60; i++) {
     await new Promise(r => setTimeout(r, 200));
@@ -327,6 +351,7 @@ if (interactive) {
   }
   await new Promise(r => setTimeout(r, 2500));
   mapState = await evaluate(`({ markers: markers.length,
+    drawn: document.querySelectorAll("#map .leaflet-marker-icon, #map path.leaflet-interactive, #map canvas").length,
     sites: new Set(getFilteredList().filter(p=>p.latitude&&p.longitude).map(p=>p.latitude+","+p.longitude)).size })`).catch(() => null);
 
   await evaluate(`(()=>{setView("analytics");return true})()`).catch(() => {});
@@ -346,6 +371,7 @@ if (interactive) {
     unavailable: (document.getElementById("an-stats")?.textContent||"").includes("Charts unavailable"),
     // .num, not .value — renderAnalytics emits <span class="num">. The old selector matched
     // nothing and reported null on every run since it shipped.
+    bad: ${BAD_TEXT}(document.getElementById("analytics-view")),
     ytdUnits: document.querySelector("#an-stats .an-stat .num")?.textContent || null })`).catch(() => null);
 }
 
@@ -620,6 +646,21 @@ else if (analyticsState) {
     if ((analyticsState[k] ?? 0) < min) problems.push(`analytics ${k} = ${analyticsState[k]} (expected >= ${min})`);
 }
 if (analyticsState?.unavailable) problems.push("analytics reports Chart.js unavailable");
+if (analyticsState?.bad) problems.push(`analytics shows broken text: "${analyticsState.bad}"`);
+if (interactive) {
+  if (!uiState || uiState.error) problems.push(`details-window probe failed (${uiState?.error || "no result"})`);
+  else {
+    if (uiState.gridBad) problems.push(`a card shows broken text: "${uiState.gridBad}"`);
+    if (uiState.blankAddresses) problems.push(`${uiState.blankAddresses} card(s) have a blank address`);
+    if (!uiState.pn) problems.push("no card has a Details button");
+    else if (!uiState.modalOpen || !uiState.modalHasPermit) problems.push(`clicking Details on ${uiState.pn} did not open its details window`);
+    else {
+      if (uiState.modalBad) problems.push(`the details window shows broken text: "${uiState.modalBad}"`);
+      if (!uiState.focusInModal) problems.push("opening the details window did not move focus into it");
+      if (!uiState.modalClosed) problems.push("the details window's close button did not close it");
+    }
+  }
+}
 
 // Basemap. Each of these fails silently in the browser, so they have to be asserted here.
 // An exception in the probe used to vanish: this section only fed `problems` when
@@ -776,12 +817,17 @@ for (const f of FRESHNESS) {
 // 6-day counts: permits still being issued (>= 100) with almost no completions (<= 5). Over
 // 09-28 -> 11-23 that first fires on 11-20 and never earlier (lowest healthy count 120, and a
 // holiday week keeps two working days in the window); a real closure drops issuance below 100.
+// Floor lowered 100 -> 40 on 2026-12-01: Thanksgiving week issued 72 and silenced the rule on
+// day 14 of the stall. Back-tested over 386 days, 20-60 fires on every stall day and no other.
+// Each count gets one retry: a single 8 s timeout used to drop the Bellevue line entirely,
+// which read as "the stall has cleared" (seen locally 11-25 and 11-29).
 if (ep.bellevue) {
   const D = ms => new Date(ms).toISOString().slice(0, 10), since = D(Date.now() - 45 * 86400000);
   const recent = D(Date.now() - 6 * 86400000), today = D(Date.now());
-  const stat = (where, stats) => fetch(ep.bellevue + "?f=json&where=" + encodeURIComponent(where) + "&outStatistics=" +
+  const again = f => f().catch(() => new Promise(r => setTimeout(r, 2000)).then(f));
+  const stat = (where, stats) => again(() => fetch(ep.bellevue + "?f=json&where=" + encodeURIComponent(where) + "&outStatistics=" +
       encodeURIComponent(JSON.stringify(stats.map(([f, n]) => ({ statisticType: "count", onStatisticField: f, outStatisticFieldName: n })))),
-      { signal: AbortSignal.timeout(8000) }).then(r => r.json()).then(j => j.features?.[0]?.attributes);
+      { signal: AbortSignal.timeout(8000) }).then(r => r.json()).then(j => j.features?.[0]?.attributes));
   try {
     const [issued, finaled, issued6, finaled6] = await Promise.all([
       stat(`ISSUEDDATE >= DATE '${since}'`, [["ObjectId", "n"], ["VALUATION", "val"]]),
@@ -793,10 +839,10 @@ if (ep.bellevue) {
       const gaps = [];
       if (issued.val === 0) gaps.push(`no project values (0 of ${issued.n.toLocaleString()} permits issued in the last 45 days)`);
       if (!finaled || finaled.n === 0) gaps.push("no completion dates in the last 45 days");
-      else if (issued6?.n >= 100 && finaled6 && finaled6.n <= 5) {
+      else if (issued6?.n >= 40 && finaled6 && finaled6.n <= 5) {
         // Named by the last date that did arrive, so the line reads the same every day it lasts.
-        const newest = await fetch(arcMax(ep.bellevue, "FINALEDDATE").replace("where=1%3D1", "where=" + encodeURIComponent(`FINALEDDATE <= DATE '${today}'`)),
-          { signal: AbortSignal.timeout(8000) }).then(r => r.json()).then(j => j.features?.[0]?.attributes?.m).catch(() => null);
+        const newest = await again(() => fetch(arcMax(ep.bellevue, "FINALEDDATE").replace("where=1%3D1", "where=" + encodeURIComponent(`FINALEDDATE <= DATE '${today}'`)),
+          { signal: AbortSignal.timeout(8000) }).then(r => r.json()).then(j => j.features?.[0]?.attributes?.m)).catch(() => null);
         gaps.push(`no completion dates since ${Number.isFinite(newest) ? D(newest) : "last week"} while still issuing permits ` +
           `(${finaled6.n} completed against ${issued6.n} issued in the last 6 days) — existing permits have stopped updating`);
       }
@@ -815,7 +861,7 @@ console.log(JSON.stringify({
   url: URL_,
   checkedAt: new Date().toISOString(),
   timeToInteractiveMs: interactive,
-  data, map: mapState, analytics: analyticsState,
+  data, map: mapState, analytics: analyticsState, ui: uiState,
   bellevue,
   basemap: { ...basemap, tileRequests: tileReqs.length,
              tilesKeyed: tileReqs.filter(t => t.url.includes("key=")).length },

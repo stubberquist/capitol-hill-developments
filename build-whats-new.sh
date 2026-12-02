@@ -76,10 +76,15 @@ with open(sea_path) as f:
             # Deep-link into the tracker rather than the city portal: the tracker has the map,
             # the site history, the watch button and the land-use status. The portal link is
             # still one click away from the permit's modal.
-            "url": f"index.html?permit={quote(r.get('permitnum',''), safe='')}",
+            "url": f"{SITE}/?permit={quote(r.get('permitnum',''), safe='')}",
         })
 with open(bel_path) as f:
-    for feat in json.load(f).get("features", []):
+    bel = json.load(f)
+    # ArcGIS reports a failed query as HTTP 200 with an "error" body. That used to read as
+    # "Bellevue filed nothing this week".
+    if "error" in bel or "features" not in bel:
+        print(f"::warning::Bellevue query failed, digest is Seattle-only this week: {str(bel.get('error'))[:200]}")
+    for feat in bel.get("features", []):
         a = feat["attributes"]
         ts = a.get("APPLIEDDATE")
         items.append({
@@ -101,7 +106,7 @@ rows = "".join(f"""
     <div class="item-head">
       <span class="city {i['city'].lower()}">{i['city']}</span>
       <a href="{e(i['url'])}" target="_blank" rel="noopener">{e(i['num'])}</a>
-      <span class="val">{fmt_money(i['value'])}</span>
+      {f'<span class="val">{fmt_money(i["value"])}</span>' if i['value'] else ''}
       {f'<span class="units">{i["units"]} homes</span>' if i['units'] else ''}
     </div>
     <div class="addr">{e(i['addr'])} · filed {e(i['date'])}</div>
@@ -153,7 +158,9 @@ def rfc822(d):
 
 def item_title(i):
     units = f" · {i['units']} homes" if i["units"] else ""
-    return f"{i['city']}: {fmt_money(i['value'])}{units} — {i['addr']}"
+    # Bellevue rarely publishes a value; "$0" read as a free building.
+    lead = (fmt_money(i['value']) + units) if i['value'] else (units.lstrip(" ·") or "New filing")
+    return f"{i['city']}: {lead} — {i['addr']}"
 
 feed_items = "".join(f"""
   <item>

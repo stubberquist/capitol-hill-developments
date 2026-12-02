@@ -12,6 +12,12 @@ on:
     # 14:42 UTC = 07:42 PDT / 06:42 PST. After SDOT's nightly publish (~11:25-11:40 UTC), so an
     # empty republish is caught the same morning. Off the hour: GitHub delays :00 schedules most.
     - cron: '42 14 * * *'
+  # Also after a push that changes the page. Until 2026-12-01 nothing looked at the site after
+  # an ordinary push; the next check was the daily run, 7-11 h later. (The weekly refresh
+  # pushes with the workflow token, which does not trigger this, and runs its own check.)
+  push:
+    branches: [main]
+    paths: [index.html, sw.js]
   workflow_dispatch:
 
 concurrency:
@@ -30,13 +36,26 @@ jobs:
       # Pinned to the same SHA as refresh-sip.yml.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
+      # Pages takes a minute or two to publish. Wait until the live page is byte-identical to
+      # this commit's, so the check below is looking at the pushed build and not the old one.
+      - name: Wait for the push to be live
+        if: github.event_name == 'push'
+        run: |
+          for i in $(seq 1 40); do
+            if curl -sf --max-time 20 "https://stubberquist.github.io/capitol-hill-developments/?cb=$GITHUB_SHA" | cmp -s - index.html; then echo "live after $((i * 15)) s"; exit 0; fi
+            sleep 15
+          done
+          echo "::error::The pushed index.html was not live after 10 minutes"; exit 1
+
       - name: Health-check the live site
         id: check
         run: |
           MAJOR=$(node -p "process.versions.node.split('.')[0]")
-          if [ "$MAJOR" -lt 22 ]; then echo "::warning::Runner has Node $MAJOR, health-check needs 22+ — skipping"; exit 0; fi
+          # A runner that cannot run the checker fails the job. These two used to warn and exit 0,
+          # so a runner image change would have stopped all monitoring with every run green.
+          if [ "$MAJOR" -lt 22 ]; then echo "::error::Runner has Node $MAJOR, health-check needs 22+ — the site was NOT checked"; exit 1; fi
           CHROME_BIN=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium-browser || true)
-          if [ -z "$CHROME_BIN" ]; then echo "::warning::No Chrome on the runner — skipping"; exit 0; fi
+          if [ -z "$CHROME_BIN" ]; then echo "::error::No Chrome on the runner — the site was NOT checked"; exit 1; fi
           set +e
           CHROME_PATH="$CHROME_BIN" node health-check.mjs | tee result.txt
           CODE=${PIPESTATUS[0]}
@@ -106,7 +125,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           RUN="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          LINES=$(sed -n '/^UPSTREAM/,/^$/p' result.txt 2>/dev/null | grep -E 'is stale|answers with an error|Bellevue is publishing|^ *bellevue .*confirmed upstream' | sed 's/^ *//' || true)
+          LINES=$(sed -n '/^UPSTREAM/,/^$/p' result.txt 2>/dev/null | grep -E 'is stale|answers with an error|Bellevue is publishing|expiresdate column is empty|^ *bellevue .*confirmed upstream' | sed 's/^ *//' || true)
           OPEN=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "City data source needs attention in:title" --json number -q '.[0].number' || true)
           if [ -z "$LINES" ]; then
             if [ -n "$OPEN" ]; then

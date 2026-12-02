@@ -161,8 +161,11 @@ jobs:
           # Raised to 140 KB on 2026-11-09: the page sat at 132,345 B (775 B headroom) after the
           # UI review, so any feature from the open research list would have crossed it. Splitting
           # the analytics code into a lazy file stays the plan for when a feature needs real room.
-          SOFT=143360   # 140 KB gzipped — warn
-          HARD=153600   # 150 KB gzipped — fail
+          # Raised to 160 KB / 180 KB on 2026-12-01, with the full-review fixes (site-history
+          # paging, keyboard handling, value cap). Both numbers are self-imposed; the page is one
+          # cached file and the per-visit cost of 20 KB is small next to ~1.7 MB of permit data.
+          SOFT=163840   # 160 KB gzipped — warn
+          HARD=184320   # 180 KB gzipped — fail
           SIZE=$(gzip -c index.html | wc -c)
           RAW=$(wc -c < index.html)
           echo "index.html: $RAW bytes raw, $SIZE bytes gzipped (soft $SOFT / hard $HARD)"

@@ -995,7 +995,6 @@
       color: var(--muted);
       text-align: center;
       padding: 16px 0 20px;
-      opacity: 0.8;
     }
     .data-footer a { color: var(--accent); text-decoration: none; }
 
@@ -1006,6 +1005,16 @@
       color: var(--muted); flex-shrink: 0;
     }
     .star-btn.starred { color: var(--yellow); }
+    /* Finger-sized hit areas without moving anything: an invisible ::after extends each
+       target past its box. Card links were 15px tall, the star 24x20, the close button 31x28. */
+    @media (pointer: coarse) {
+      .card-link, .star-btn, .chip-x, .modal .modal-close { position: relative; }
+      .card-link::after, .star-btn::after, .chip-x::after, .modal .modal-close::after { content: ""; position: absolute; }
+      .card-link::after { inset: -14px -4px; }
+      .star-btn::after { inset: -12px -10px; }
+      .chip-x::after { inset: -10px -8px; }
+      .modal .modal-close::after { inset: -8px -7px; }
+    }
     .star-btn:hover { color: var(--yellow); }
     .chip-new, .chip-changed {
       font-size: 10px; font-weight: 700; letter-spacing: 0.5px;
@@ -1411,8 +1420,9 @@
       transition: all 0.15s;
     }
     .scope-toggle button.active {
-      background: var(--accent);
-      border-color: var(--accent);
+      /* Fixed, not var(--accent): white on the dark theme's lighter accent measured 3.08:1. */
+      background: #3a5bd0;
+      border-color: #3a5bd0;
       color: #fff;
     }
 
@@ -1552,7 +1562,7 @@
 
   <div class="filter-group ms-group" id="ms-status">
     <label>Status</label>
-    <button type="button" class="ms-trigger"><span class="ms-text">All</span> <span class="ms-caret">▾</span></button>
+    <button type="button" class="ms-trigger" aria-expanded="false"><span class="ms-text">All</span> <span class="ms-caret">▾</span></button>
     <div class="ms-panel" hidden>
       <label class="ms-option"><input type="checkbox" value="issued"> In Progress</label>
       <label class="ms-option"><input type="checkbox" value="complete"> Completed</label>
@@ -1566,7 +1576,7 @@
 
   <div class="filter-group ms-group" id="ms-use">
     <label>Building Use</label>
-    <button type="button" class="ms-trigger"><span class="ms-text">All</span> <span class="ms-caret">▾</span></button>
+    <button type="button" class="ms-trigger" aria-expanded="false"><span class="ms-text">All</span> <span class="ms-caret">▾</span></button>
     <div class="ms-panel" hidden>
       <label class="ms-option"><input type="checkbox" value="multifamily"> Multifamily / Residential</label>
       <label class="ms-option"><input type="checkbox" value="office"> Office</label>
@@ -1627,7 +1637,7 @@
        of them AND together), so they always belonged in the same control shape. -->
   <div class="filter-group ms-group" id="ms-flags">
     <label>Flags</label>
-    <button type="button" class="ms-trigger"><span class="ms-text">None</span> <span class="ms-caret">▾</span></button>
+    <button type="button" class="ms-trigger" aria-expanded="false"><span class="ms-text">None</span> <span class="ms-caret">▾</span></button>
     <div class="ms-panel" hidden>
       <label class="ms-option" title="Show only starred projects"><input type="checkbox" value="watched"> ★ Watched</label>
       <label class="ms-option" title="Projects with active or upcoming street closures"><input type="checkbox" value="street"> ⚠ Street work</label>
@@ -1721,7 +1731,7 @@
   <footer class="data-footer" id="data-footer"></footer>
 </main>
 
-<div class="modal-backdrop" id="modal-backdrop" role="dialog" aria-modal="true">
+<div class="modal-backdrop" id="modal-backdrop" role="dialog" aria-modal="true" aria-label="Permit details">
   <div class="modal" id="modal-body"></div>
 </div>
 
@@ -1982,9 +1992,9 @@ let changedOnly    = false;
 let quietOnly      = false;
 let proposalOnly   = false;
 let groupBySite    = false;   // Phase G: one card per site (address or SDCI development id) instead of one per permit
-const watchlist = new Set(loadJSON("chd-watchlist", []));
+const watchlist = new Set([loadJSON("chd-watchlist", [])].flat().filter(x => typeof x === "string"));
 const lastVisit = (() => { try { return localStorage.getItem("chd-last-visit"); } catch { return null; } })();
-const watchStatusPrev = loadJSON("chd-watch-status", {});
+const watchStatusPrev = (v => v && typeof v === "object" ? v : {})(loadJSON("chd-watch-status", {}));
 let watchChanges = {};  // permitnum → previous status key, computed once per data load
 
 // Watching is by SITE, not permit number. Starring 6711221-CN at 1833 Broadway also watches
@@ -2083,10 +2093,14 @@ function syncCityOnlyButtons() {
 }
 
 // ISO strings compare lexically, so string > string works for "is after"
+// Also new: a permit that was not in the list on the last visit. Seattle publishes filings
+// 1-5 days late, so comparing dates with the last visit's clock time alone missed every
+// filing dated before that visit but published after it — most of them, for a daily reader.
+let newPns = new Set();
 function isNewSinceVisit(p) {
   if (!lastVisit) return false;
   return (p.applieddate && p.applieddate > lastVisit) ||
-         (p.issueddate  && p.issueddate  > lastVisit);
+         (p.issueddate  && p.issueddate  > lastVisit) || newPns.has(p.permitnum);
 }
 
 // Snapshots EVERY loaded permit's status, not just watched ones. The return-visit banner
@@ -2097,7 +2111,7 @@ function isNewSinceVisit(p) {
 // so an existing snapshot migrates as a subset.
 function snapshotWatchStatuses() {
   const snap = { ...watchStatusPrev };
-  allPermits.forEach(p => { if (p.permitnum) snap[p.permitnum] = getStatus(p); });
+  allPermits.forEach(p => { if (p.permitnum) snap[p.permitnum] = getStatus(p, true); });
   saveJSON("chd-watch-status", snap);
 }
 
@@ -2105,10 +2119,17 @@ function snapshotWatchStatuses() {
 function computeWatchChanges() {
   rebuildWatchedSites();   // allPermits has just changed under us
   watchChanges = {};
+  // Status WITHOUT the occupancy join (second argument). The join lands after the first load
+  // but is already in memory on a city round trip, so a certificate-aware snapshot written
+  // then made the next visit's pre-join comparison flag ~130 permits that had not changed.
+  let known = 0; const fresh = [];
   allPermits.forEach(p => {
     const prev = watchStatusPrev[p.permitnum];
-    if (prev && prev !== getStatus(p)) watchChanges[p.permitnum] = prev;
+    if (prev) known++; else if (p.permitnum) fresh.push(p.permitnum);
+    if (prev && prev !== getStatus(p, true)) watchChanges[p.permitnum] = prev;
   });
+  // Only when this city was seen before, or a first visit to Bellevue would mark all of it new.
+  newPns = new Set(known > allPermits.length / 2 ? fresh : []);
   snapshotWatchStatuses();
 }
 // The "◆ New / Changed" quick filter: filed or issued since the last visit, or moved to a
@@ -2116,8 +2137,17 @@ function computeWatchChanges() {
 function isChangedSinceVisit(p) { return isNewSinceVisit(p) || !!watchChanges[p.permitnum]; }
 
 // ── Theme ─────────────────────────────────────────────────────────────────────
-let currentTheme = loadStoredState().theme ||
-  (window.matchMedia && matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+// The saved theme counts only if the reader picked it with the menu button. It used to be
+// saved on every state change, which froze whatever the OS said on the first visit.
+const osLight = window.matchMedia ? matchMedia("(prefers-color-scheme: light)") : null;
+let themeChosen = loadStoredState().themeChosen === true;
+let currentTheme = (themeChosen && loadStoredState().theme) || (osLight?.matches ? "light" : "dark");
+osLight?.addEventListener?.("change", e => {
+  if (themeChosen) return;
+  currentTheme = e.matches ? "light" : "dark";
+  applyTheme(currentTheme);
+  if (currentView === "analytics") loadAnalytics();
+});
 
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme === "light" ? "light" : "";
@@ -2135,6 +2165,7 @@ function applyTheme(theme) {
 
 function toggleTheme() {
   currentTheme = currentTheme === "light" ? "dark" : "light";
+  themeChosen = true;
   applyTheme(currentTheme);
   syncState();
   if (currentView === "analytics") loadAnalytics();  // recreate charts with new colors
@@ -2376,7 +2407,7 @@ function getBuildingUse(p) {
 
   // Office / commercial
   if (/\boffice\b|coworking|co.working|workspace/.test(desc)) return "office";
-  if (/commercial|retail|hotel|hospit/.test(desc)) return "commercial";
+  if (/commercial|retail|hotel|hospitality/.test(desc)) return "commercial";
 
   // The description regexes above put 37% of permits in "Other". permitclass — SDCI's own
   // occupancy class, populated on 100% of rows with six clean values — resolves most of
@@ -2404,10 +2435,13 @@ function extractUnits(p) {
   const total = parseInt(p.housingunits, 10);
   if (total > 0 && total < 10000) return total;
   const desc = p.description || "";
+  // The fallback must not read a count out of "29 residential floors", or out of a building
+  // named for its street number ("8501 Condos" at 8501 … showed as 8,501 units).
   const m = desc.match(/(\d[\d,]*)\s*(?:dwelling\s+)?units?/i) ||
-            desc.match(/(\d[\d,]*)\s*(?:apartment|condo|resid)/i);
+            desc.match(/(\d[\d,]*)\s*(?:apartment|condo|resid)(?!\w*\s+(?:floors?|stor(?:y|ies|eys?)|levels?))/i);
   if (!m) return null;
   const n = parseInt(m[1].replace(/,/g, ""), 10);
+  if ((p.originaladdress1 || "").trim().startsWith(m[1] + " ")) return null;
   return n > 0 && n < 10000 ? n : null;
 }
 
@@ -2877,7 +2911,7 @@ function checkBellevueGaps() {
       // and the freshness of its fields can't be judged from it.
       if (!issued || issued.n < 200) return;
       BELLEVUE_GAPS.values = issued.val === 0;
-      BELLEVUE_GAPS.finals = !finaled || finaled.n === 0 || (issued6?.n >= 100 && !!finaled6 && finaled6.n <= 5);
+      BELLEVUE_GAPS.finals = !finaled || finaled.n === 0 || (issued6?.n >= 40 && !!finaled6 && finaled6.n <= 5);
       if ((BELLEVUE_GAPS.values || BELLEVUE_GAPS.finals) && currentCity === "bellevue") scheduleSourceRepaint();
     } catch { /* leave both false */ } finally { bellevueGapsSettled = true; }
   })();
@@ -3632,12 +3666,12 @@ function getMHAStatus(p, sitePermits) {
 }
 
 // ── Status helpers ───────────────────────────────────────────────────────────
-function getStatus(p) {
+function getStatus(p, ignoreCofO) {
   // A Certificate of Occupancy outranks every string below it. The city inspected the
   // building and signed off that people can live in it; whatever the permit's own status
   // field still says is stale by comparison. This is what stops 45 "Expired" and 27
   // "Issued" permits — buildings that have been occupied for years — reading as unfinished.
-  if (hasCofO(p)) return "complete";
+  if (!ignoreCofO && hasCofO(p)) return "complete";
   const s = (p.statuscurrent || p.statusdescription || p.status || "").toLowerCase();
   // These three checks run BEFORE the completion regex below on purpose. "Reviews Completed"
   // and "Application Completed" both matched \bcompleted\b and were labelled Completed — 85
@@ -3825,7 +3859,7 @@ function approvedAgeDays(p) {
 
 // "2.1 yrs" / "14 mo" / "23 d" — for the how-long-has-it-sat badges.
 function fmtDuration(days) {
-  if (days >= 365) return `${(days / 365.25).toFixed(1).replace(/\.0$/, "")} yrs`;
+  if (days >= 365) { const y = (days / 365.25).toFixed(1).replace(/\.0$/, ""); return `${y} yr${y === "1" ? "" : "s"}`; }
   if (days >= 60)  return `${Math.round(days / 30.44)} mo`;
   return `${Math.round(days)} d`;
 }
@@ -3855,6 +3889,19 @@ function statusLabel(key) {
            other:"Other" }[key] ?? key;
 }
 
+// A City-entered value above this is treated as a typo: it still shows, flagged, but is left
+// out of totals and the value sort. On 2026-12-01 three permits were over it — $25B twice on
+// one 52-unit building and $3.3B on a hookah-lounge alteration — and made up $53B of the
+// header's $187B. The largest believable project in the data is $1.6B.
+const MAX_PLAUSIBLE_COST = 2e9;
+const costOf = p => { const n = parseFloat(p.estprojectcost) || 0; return n > MAX_PLAUSIBLE_COST ? 0 : n; };
+const SOQL_VALUE_SUM = `sum(case(estprojectcost <= ${MAX_PLAUSIBLE_COST}, estprojectcost))`;
+// HTML for a permit's value; safe to interpolate (fmtValue emits digits and symbols only).
+function costHTML(p) {
+  const v = fmtValue(p.estprojectcost);
+  return parseFloat(p.estprojectcost) > MAX_PLAUSIBLE_COST
+    ? `<span title="Likely a data-entry error in the City's record. Left out of totals.">${v} ⚠ likely typo</span>` : v;
+}
 function fmtValue(v) {
   const n = parseFloat(v);
   if (!n) return "—";
@@ -3922,7 +3969,9 @@ function getSortedList() {
     const decorated = list.map(p => {
       const raw = p.issueddate || p.applieddate;
       const t = raw ? Date.parse(raw) : 0;
-      return { p, t: Number.isFinite(t) ? t : 0 };
+      // Undated permits go last either way; at 0 they led "Oldest First" (3,669 of them).
+      // Six permits carry the City's placeholder date 1900-01-01; those count as undated too.
+      return { p, t: Number.isFinite(t) && raw && t > -1e12 ? t : (dir === 1 ? Number.MAX_SAFE_INTEGER : 0) };
     });
     // Array.sort is stable, so ties keep their prior order exactly as they did before.
     decorated.sort((a, b) => dir * (a.t - b.t));
@@ -3930,11 +3979,12 @@ function getSortedList() {
   } else if (sortF === "address") {
     list.sort((a, b) => (a.originaladdress1 || "").localeCompare(b.originaladdress1 || ""));
   } else {
-    list.sort((a, b) => (parseFloat(b.estprojectcost) || 0) - (parseFloat(a.estprojectcost) || 0));
+    list.sort((a, b) => costOf(b) - costOf(a));
   }
   return list;
 }
 
+let lastMapScope = null;
 function applyFilters({ preserveView = false, remap = false } = {}) {
   filterRuns++;
   const nbF  = document.getElementById("filter-neighborhood").value;
@@ -3962,7 +4012,12 @@ function applyFilters({ preserveView = false, remap = false } = {}) {
   const title = nbF ? `${nbF} · Developments` : `${cityLabel} · Large Developments`;
   document.getElementById("page-title").textContent = title;
   document.title = title;
-  if (map && !preserveView) {
+  // Recentre only when the area changed. Any filter change used to throw the map back to the
+  // citywide view, losing wherever the reader had zoomed.
+  const mapScope = `${currentCity}|${nbF}`;
+  const moved = mapScope !== lastMapScope;
+  if (map) lastMapScope = mapScope;
+  if (map && !preserveView && moved) {
     const nb = getNeighborhoodMapView(nbF);
     if (nb) map.setView(nb.center, nb.zoom, { animate: true });
     else {
@@ -4160,7 +4215,7 @@ function groupSites(permits) {
       seen.set(k, rep); out.push(rep);
     }
     rep._siteN++;
-    rep._siteMaxVal = Math.max(rep._siteMaxVal, parseFloat(p.estprojectcost) || 0);
+    rep._siteMaxVal = Math.max(rep._siteMaxVal, costOf(p));
     if (isNewSinceVisit(p)) rep._siteNew = true;
     if (watchChanges[p.permitnum]) rep._siteChanged = true;
   }
@@ -4252,7 +4307,7 @@ function renderGrid(permits) {
   grid.innerHTML = banner + sourceGridNoteHTML() + undatedNote + hint + shown.map(p => {
     const status     = getStatus(p);
     const use        = getBuildingUse(p);
-    const value      = fmtValue(p.estprojectcost);
+    const value      = costHTML(p);
     const appDate    = fmtDate(p.applieddate);
     const issDate    = fmtDate(p.issueddate);
     const rawAddr    = p.originaladdress1 || "Address unknown";
@@ -4327,7 +4382,7 @@ function renderGrid(permits) {
           <span class="sa-val">${lastPT ? `<span class="permit-type-tag ${lastPT.cls}" style="font-size:9px">${esc(lastPT.label)}</span>` : "—"}</span>
         </div>` : "",
       rezone ? `<div class="rezone-badge" title="Proposed in the Centers and Corridors legislation transmitted to Council on 28 Jan 2026${rezone.where ? ` · ${esc(rezone.where)}` : ""}. Not yet adopted — may change before any vote.">Rezone proposed · ${rezone.from ? `${esc(rezone.from)} → ` : "→ "}${esc(rezone.to)}</div>` : "",
-      lapsedMs ? `<div class="lapsed-badge" title="SDCI still lists this permit as issued, but its expiry date has passed and no completion is recorded. The authorization has lapsed unless it was renewed.">Permit lapsed · ${esc(fmtDate(new Date(lapsedMs).toISOString()))}</div>` : "",
+      lapsedMs ? `<div class="lapsed-badge" title="SDCI still lists this permit as issued, but its expiry date has passed and no completion is recorded. The authorization has lapsed unless it was renewed.">Permit lapsed · ${esc(fmtDate(p.expiresdate))}</div>` : "",
       stuckBadgesHTML(p, false),
       luStatusHTML(p),
       p._siteN > 1 ? sitePillHTML(p) : "",
@@ -4338,7 +4393,7 @@ function renderGrid(permits) {
         <span style="display:flex;align-items:center;gap:6px;flex-shrink:0">
           ${(isNewSinceVisit(p) || p._siteNew) ? `<span class="chip-new" title="${p._siteNew && !isNewSinceVisit(p) ? "A permit in this site was filed or issued since your last visit" : "Filed or issued since your last visit"}">NEW</span>` : ""}
           ${(changedFrom || p._siteChanged) ? `<span class="chip-changed" title="${changedFrom ? `Was ${statusLabel(changedFrom)} on your last visit` : "A permit in this site changed status since your last visit"}">CHANGED</span>` : ""}
-          <button class="star-btn${isWatched(p) ? " starred" : ""}" data-pn="${num}" title="${isWatched(p) ? "Stop watching" : "Watch this project"}">${isWatched(p) ? "★" : "☆"}</button>
+          <button class="star-btn${isWatched(p) ? " starred" : ""}" data-pn="${num}" aria-pressed="${isWatched(p)}" title="${isWatched(p) ? "Stop watching" : "Watch this project"}">${isWatched(p) ? "★" : "☆"}</button>
           <span class="badge ${status}">${statusLabel(status)}</span>
         </span>
       </div>
@@ -4473,6 +4528,9 @@ function openModal(pn) {
   const multiAddr  = siteAddrs.size > 1;
   const related = siteSiblingsOf(p).sort((a, b) =>
     (b.issueddate || b.applieddate || "").localeCompare(a.issueddate || a.applieddate || ""));
+  // Only permits in the main list have a details window. History-only rows (57% of them in
+  // Capitol Hill) used to look and tab like buttons and do nothing.
+  const canOpen = new Set(allPermits.map(x => x.permitnum));
   const relatedHeading = multiAddr
     ? `${historyLoaded ? "Site history" : "Other loaded permits"} · this development spans ${siteAddrs.size} addresses`
     : (historyLoaded ? "Site history at this address" : "Other loaded permits at this address");
@@ -4483,7 +4541,7 @@ function openModal(pn) {
     <div class="modal-sub">
       <a class="permit-num" href="${detailUrl}" target="_blank" rel="noopener">${num}</a>
       &nbsp;<span class="badge ${status}" title="SDCI status: ${esc(p.statuscurrent || "—")}">${statusLabel(status)}</span>
-      <button class="star-btn${isWatched(p) ? " starred" : ""}" data-pn="${num}">${isWatched(p) ? "★" : "☆"}</button>
+      <button class="star-btn${isWatched(p) ? " starred" : ""}" data-pn="${num}" aria-pressed="${isWatched(p)}" aria-label="Watch this project">${isWatched(p) ? "★" : "☆"}</button>
     </div>
     <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
       <span class="permit-type-tag ${ptLabel.cls}">${esc(ptLabel.label)}</span>
@@ -4500,12 +4558,12 @@ function openModal(pn) {
     <div class="dr-docs" id="modal-dr"></div>
     <div class="modal-desc">${esc(p.description || "No description provided.")}</div>
     <div class="card-meta">
-      <div class="meta-item"><span class="meta-key">Est. Value</span><span class="meta-val" style="color:var(--accent);font-weight:700">${fmtValue(p.estprojectcost)}</span></div>
+      <div class="meta-item"><span class="meta-key">Est. Value</span><span class="meta-val" style="color:var(--accent);font-weight:700">${costHTML(p)}</span></div>
       <div class="meta-item"><span class="meta-key">City</span><span class="meta-val">${cityStr}</span></div>
     </div>
     ${related.length ? `<div class="related-permits">
       <h4>${esc(relatedHeading)}</h4>
-      <div class="rp-list">${related.map(r => `<div class="rp-row rp-link" data-pn="${esc(r.permitnum || "")}" role="button" tabindex="0" title="Open this permit">
+      <div class="rp-list">${related.map(r => `<div class="rp-row${canOpen.has(r.permitnum) ? ` rp-link" data-pn="${esc(r.permitnum)}" role="button" tabindex="0" title="Open this permit` : ""}">
         <span style="font-family:monospace">${esc(r.permitnum || "—")}</span>
         ${multiAddr ? `<span class="rp-addr">${esc(r.originaladdress1 || "—")}</span>`
                     : `<span class="rp-desc" title="${esc(r.description || "")}">${esc(r.description || getPermitTypeLabel(r).label)}</span>`}
@@ -4522,6 +4580,7 @@ function openModal(pn) {
   const backdrop = document.getElementById("modal-backdrop");
   if (!backdrop.classList.contains("open")) { modalReturnFocus = document.activeElement; modalReturnPn = pn; }
   backdrop.classList.add("open");
+  document.documentElement.style.overflow = "hidden";   // the page behind must not scroll
   // Focus moves into the dialog, or a keyboard user's next Tab lands behind it.
   backdrop.querySelector(".modal-close")?.focus();
   loadDrDocs(p);
@@ -4550,6 +4609,7 @@ function closeModal() {
   const backdrop = document.getElementById("modal-backdrop");
   if (!backdrop.classList.contains("open")) return;   // Escape fires this on every page
   backdrop.classList.remove("open");
+  document.documentElement.style.overflow = "";
   // A background source landing while the dialog is open rebuilds the grid, which replaces
   // the button that opened it — focus then fell to <body> (2026-10-12, trade permits held
   // 4 s). Fall back to the same permit's button in the new grid.
@@ -4558,6 +4618,12 @@ function closeModal() {
     target = document.querySelector(`#grid-view .card-details[data-pn="${CSS.escape(modalReturnPn)}"]`);
   target?.focus();
   modalReturnFocus = modalReturnPn = null;
+  // ?permit= is a one-shot deep link. Left in the address bar it rode along in every later
+  // "Copy link" and reopened this window for whoever received it.
+  try {
+    const q = new URLSearchParams(location.search);
+    if (q.has("permit")) { q.delete("permit"); const t = q.toString(); history.replaceState(null, "", t ? `?${t}` : location.pathname); }
+  } catch { /* file:// */ }
 }
 
 // Card / modal interaction (delegated — cards are re-rendered wholesale)
@@ -4578,7 +4644,13 @@ document.getElementById("grid-view").addEventListener("click", e => {
     return;
   }
   const star = e.target.closest(".star-btn");
-  if (star) { toggleWatch(star.dataset.pn); return; }
+  if (star) {
+    const pn = star.dataset.pn;
+    toggleWatch(pn);
+    // The grid was rebuilt and the button that had focus is gone; hand focus to its successor.
+    document.querySelector(`#grid-view .star-btn[data-pn="${CSS.escape(pn)}"]`)?.focus({ preventScroll: true });
+    return;
+  }
   // Checked before the generic "ignore buttons" line below, which would otherwise swallow it.
   const det = e.target.closest(".card-details");
   if (det) { openModal(det.dataset.pn); return; }
@@ -4602,12 +4674,32 @@ document.getElementById("modal-backdrop").addEventListener("click", e => {
     const p = allPermits.find(x => x.permitnum === star.dataset.pn);
     const on = p ? isWatched(p) : false;
     star.classList.toggle("starred", on);
+    star.setAttribute("aria-pressed", String(on));
     star.textContent = on ? "★" : "☆";
     return;
   }
   if (e.target.id === "modal-backdrop") closeModal();
 });
-document.addEventListener("keydown", e => { if (e.key === "Escape") closeModal(); });
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape") return;
+  // A map popup closes first; Leaflet only handles Escape while the map itself has focus.
+  if (!document.getElementById("modal-backdrop").classList.contains("open") && map && map._popup) { map.closePopup(); return; }
+  closeModal();
+});
+document.getElementById("modal-backdrop").addEventListener("keydown", e => {
+  // History rows are div[role=button]: Enter and Space have to be wired by hand.
+  if ((e.key === "Enter" || e.key === " ") && e.target.matches(".rp-link")) { e.preventDefault(); openModal(e.target.dataset.pn); return; }
+  if (e.key !== "Tab") return;
+  // Keep Tab inside the dialog. aria-modal alone does nothing for keyboards: 33 of 40 Tab
+  // presses used to land on the page behind.
+  const f = [...e.currentTarget.querySelectorAll('a[href], button:not([disabled]), [tabindex="0"]')]
+    .filter(el => el.offsetParent !== null);
+  if (!f.length) return;
+  const first = f[0], last = f[f.length - 1], a = document.activeElement;
+  if (e.shiftKey ? (a === first || !e.currentTarget.contains(a)) : (a === last || !e.currentTarget.contains(a))) {
+    e.preventDefault(); (e.shiftKey ? last : first).focus();
+  }
+});
 
 // ── Render map ────────────────────────────────────────────────────────────────
 const MAP_COLORS = {
@@ -4736,7 +4828,7 @@ function permitPopupBody(p) {
   return `
       <div class="card-header" style="margin-bottom:8px;padding-right:24px">
         <a class="permit-num" href="${detailUrl}" target="_blank" rel="noopener">${num}</a>
-        <button class="star-btn${isWatched(p) ? " starred" : ""}" data-pn="${num}" title="${isWatched(p) ? "Stop watching this site" : "Watch this site"}">${isWatched(p) ? "★" : "☆"}</button>
+        <button class="star-btn${isWatched(p) ? " starred" : ""}" data-pn="${num}" aria-pressed="${isWatched(p)}" title="${isWatched(p) ? "Stop watching this site" : "Watch this site"}">${isWatched(p) ? "★" : "☆"}</button>
         <span class="badge ${status}">${statusLabel(status)}</span>
       </div>
       <div class="card-address" style="margin-bottom:6px">${addr}</div>
@@ -4745,13 +4837,13 @@ function permitPopupBody(p) {
         ${isSiteWorkPermit(p) ? `<span class="permit-type-tag site-work">Site Work</span>` : ""}
         <span class="use-tag ${use}">${useLabel(use)}</span>
         ${units ? `<span style="font-size:11px;color:var(--muted)">${units} units</span>` : ""}
-        ${lapsedMs ? `<span class="lapsed-badge" style="margin-top:0">Permit lapsed · ${esc(fmtDate(new Date(lapsedMs).toISOString()))}</span>` : ""}
+        ${lapsedMs ? `<span class="lapsed-badge" style="margin-top:0">Permit lapsed · ${esc(fmtDate(p.expiresdate))}</span>` : ""}
         ${stuckBadgesHTML(p, true)}
         ${luStatusHTML(p)}
       </div>
       <div class="card-desc" style="margin-bottom:10px">${desc}</div>
       <div class="card-meta" style="margin-bottom:10px">
-        <div class="meta-item"><span class="meta-key">Est. Value</span><span class="meta-val" style="color:var(--accent);font-weight:700">${fmtValue(p.estprojectcost)}</span></div>
+        <div class="meta-item"><span class="meta-key">Est. Value</span><span class="meta-val" style="color:var(--accent);font-weight:700">${costHTML(p)}</span></div>
         <div class="meta-item"><span class="meta-key">Applied</span><span class="meta-val">${fmtDate(p.applieddate)}</span></div>
         <div class="meta-item"><span class="meta-key">Issued</span><span class="meta-val">${fmtDate(p.issueddate)}</span></div>
         ${recentMode ? `<div class="meta-item"><span class="meta-key" style="color:var(--accent)">Last Activity</span><span class="meta-val" style="color:var(--accent)">${fmtDate(lastActivityDate(p))}</span></div>` : ""}
@@ -5154,6 +5246,9 @@ function armMapLabelFade(mapEl) {
 function renderMapControls() {
   const mapEl = document.getElementById("map");
   if (!mapEl) return;
+  // The rail is rebuilt on every change, which dropped keyboard focus to <body> after each
+  // press. Remember which control had it and give it back below.
+  const hadFocus = document.activeElement?.closest?.("#map-ctrls") ? document.activeElement.dataset.ctrl : null;
   document.getElementById("map-ctrls")?.remove();
 
   const rail = document.createElement("div");
@@ -5179,9 +5274,11 @@ function renderMapControls() {
     const label = openControlId === c.id ? ""
       : `<button class="mc-label${c.isActive?.() ? " active" : ""}" data-ctrl="${c.id}" tabindex="-1" aria-hidden="true">${esc(c.label)}</button>`;
     return `<div class="mc-item">${bubbles}${label}<button class="mc-icon ${cls}" data-ctrl="${c.id}"
-      title="${esc(title)}" aria-label="${esc(title)}">${c.icon}</button></div>`;
+      title="${esc(title)}" aria-label="${esc(title)}" ${c.type === "toggle"
+        ? `aria-pressed="${!!c.isActive?.()}"` : `aria-expanded="${openControlId === c.id}"`}>${c.icon}</button></div>`;
   }).join("");
   mapEl.appendChild(rail);
+  if (hadFocus) rail.querySelector(`.mc-icon[data-ctrl="${hadFocus}"]`)?.focus({ preventScroll: true });
   armMapLabelFade(mapEl);
 
   rail.querySelectorAll(".mc-icon, .mc-label").forEach(btn => btn.addEventListener("click", e => {
@@ -5502,7 +5599,7 @@ function renderMap(permits) {
     // each other — a 100-unit building re-permitted twice is still 100 homes, and summing
     // would draw it as 200.
     const unitsN = site.permits.reduce((m, p) => Math.max(m, parseFloat(extractUnits(p)) || 0), 0);
-    const valueN = site.permits.reduce((m, p) => Math.max(m, parseFloat(p.estprojectcost) || 0), 0);
+    const valueN = site.permits.reduce((m, p) => Math.max(m, costOf(p)), 0);
 
     const rMax   = NARROW_MAP() ? 13 : 17;
     const radius = recentSet ? (NARROW_MAP() ? 7 : 9) :
@@ -5661,7 +5758,7 @@ async function fetchSeattleAnalytics(largeOnly) {
   const monthStart = `${mS.getFullYear()}-${String(mS.getMonth()+1).padStart(2,"0")}-01`;
   const monthEnd  = isoDate(new Date(y, now.getMonth(), 0));  // last day of previous month — skip the partial current month
   const scope     = largeOnly ? " AND estprojectcost >= 1000000" : "";
-  const ytdSelect = "count(*) AS permits, sum(housingunitsadded) AS units, sum(estprojectcost) AS value";
+  const ytdSelect = "count(*) AS permits, sum(housingunitsadded) AS units, " + SOQL_VALUE_SUM + " AS value";
 
   const deadStatuses = ["CANCEL", "WITHDRAWN", "EXPIRED", "CLOSED", "DENIED"]
     .map(s => `upper(statuscurrent) not like '%${s}%'`).join(" AND ");
@@ -5686,7 +5783,7 @@ async function fetchSeattleAnalytics(largeOnly) {
   const dupWhere = `housingunitsadded > 0 AND applieddate >= '${startYear}-01-01' AND applieddate <= '${today}'${scope}`;
 
   const [yearly, ytd, ytdPrior, review, monthly, pipe, outTotals, outAbandoned, adu, nbhdRows, cpuYearly,
-         dupByYear, dupPriorYtd, builderRows, undatedRows, scopeTotal] = await Promise.all([
+         dupByYear, dupPriorYtd, builderRows, undatedRows, scopeTotal, dupPipe] = await Promise.all([
     soqlFetch({ "$select": "date_extract_y(applieddate) AS year, " + ytdSelect + ", sum(housingunitsremoved) AS removed",
                 "$group": "year", "$order": "year",
                 "$where": `applieddate >= '${startYear}-01-01'${scope}` }),
@@ -5722,7 +5819,7 @@ async function fetchSeattleAnalytics(largeOnly) {
                 "$limit": "10000" })
       .catch(() => null),
     // Cost per unit: only housing-creating permits, so office/commercial value doesn't inflate it
-    soqlFetch({ "$select": "date_extract_y(applieddate) AS year, sum(estprojectcost) AS value, sum(housingunitsadded) AS units",
+    soqlFetch({ "$select": "date_extract_y(applieddate) AS year, " + SOQL_VALUE_SUM + " AS value, sum(housingunitsadded) AS units",
                 "$group": "year", "$order": "year",
                 "$where": `applieddate >= '${startYear}-01-01' AND housingunitsadded > 0${scope}` })
       .catch(() => null),
@@ -5749,7 +5846,7 @@ async function fetchSeattleAnalytics(largeOnly) {
     // 400 rows so the client-side name merge has the full tail to work with before it takes
     // a top 12 — the raw #1 and #3 rows are the same company spelled two ways.
     soqlFetch({ "$select": "contractorcompanyname AS name, count(*) AS n, " +
-                           "sum(housingunitsadded) AS units, sum(estprojectcost) AS value",
+                           "sum(housingunitsadded) AS units, " + SOQL_VALUE_SUM + " AS value",
                 "$group": "contractorcompanyname",
                 "$order": "sum(housingunitsadded) DESC",
                 "$limit": "400",
@@ -5767,6 +5864,12 @@ async function fetchSeattleAnalytics(largeOnly) {
                 "$where": `applieddate IS NULL${scope}` })
       .catch(() => null),
     soqlFetch({ "$select": "count(*) AS n", ...(scope ? { "$where": scope.replace(/^ AND /, "") } : {}) })
+      .catch(() => null),
+    // The pipeline card summed the same homes on a build permit and its demolition twin
+    // (2,079 of 18,885 on 2026-12-01). Same pairing rule the yearly figures use.
+    soqlFetch({ "$select": dupSelect, "$group": "originaladdress1, housingunitsadded", "$having": "count(*) > 1",
+                "$where": `housingunitsadded > 0 AND issueddate IS NULL AND applieddate >= '${y-5}-01-01' AND ${deadStatuses}${scope}`,
+                "$limit": "20000" })
       .catch(() => null),
   ]);
 
@@ -5829,10 +5932,12 @@ async function fetchSeattleAnalytics(largeOnly) {
           .filter(r => r.year >= Math.max(startYear, 2018) && r.year <= y)
       : null,
     monthly: monthly.map(r => {
-      const d = new Date(r.month);
-      return { label: fmtMonthLabel(d.getUTCFullYear(), d.getUTCMonth() + 1), permits: +r.permits };
+      // "2026-10-01T00:00:00.000" parses as LOCAL time; reading it back in UTC was a month
+      // early for anyone east of Greenwich.
+      const [yy, mm] = String(r.month).split("-");
+      return { label: fmtMonthLabel(+yy, +mm), permits: +r.permits };
     }),
-    pipeline: pipe ? +(pipe[0].units || 0) : null,
+    pipeline: pipe ? netUnits(+(pipe[0].units || 0), dupOvercount(dupPipe)) : null,
     outcomes: outTotals && outAbandoned
       ? outTotals
           .map(r => {
@@ -5876,22 +5981,27 @@ async function fetchBellevueAnalytics(largeOnly) {
   const scope     = largeOnly ? " AND VALUATION >= 1000000" : "";
   const stats = [
     { statisticType: "count", onStatisticField: "PERMITNUMBER",         outStatisticFieldName: "permits" },
-    { statisticType: "sum",   onStatisticField: "DWELLINGUNITSCREATED", outStatisticFieldName: "units" },
     { statisticType: "sum",   onStatisticField: "VALUATION",            outStatisticFieldName: "value" },
   ];
   const countStat = [{ statisticType: "count", onStatisticField: "PERMITNUMBER", outStatisticFieldName: "n" }];
+  // Homes are counted on building permits only (B* types, plus Middle Housing New). Bellevue
+  // records a project's unit count again on its pre-application conference, design review,
+  // land-use exemption and master plan, so summing every type counted one building up to
+  // five times: 14,563 "units added" in 2026, of which 2,699 were on building permits.
+  const unitStat  = [{ statisticType: "sum", onStatisticField: "DWELLINGUNITSCREATED", outStatisticFieldName: "units" }];
+  const bldg      = " AND (PERMITTYPE LIKE 'B%' OR PERMITTYPE = 'MH')";
   const yearGroup = "EXTRACT(YEAR FROM APPLIEDDATE)";
   const aduWhere  = "SQFOOTAGEADU > 0 OR UPPER(PROJECTDESCRIPTION) LIKE '%ACCESSORY DWELLING%'" +
     " OR UPPER(PROJECTDESCRIPTION) LIKE '% ADU%' OR UPPER(PROJECTDESCRIPTION) LIKE 'ADU%'" +
     " OR UPPER(PROJECTDESCRIPTION) LIKE '%DADU%'";
 
-  const [yearly, ytd, ytdPrior, monthly, pipe, outIssued, outAbandoned, adu, nbhdRows] = await Promise.all([
+  const [yearly, ytd, ytdPrior, monthly, pipe, outIssued, outAbandoned, adu, nbhdRows, yearlyU, ytdU, ytdPriorU] = await Promise.all([
     arcStats(`APPLIEDDATE >= DATE '${startYear}-01-01'${scope}`, stats, "EXTRACT(YEAR FROM APPLIEDDATE)"),
     arcStats(`APPLIEDDATE BETWEEN DATE '${y}-01-01' AND DATE '${today}'${scope}`, stats),
     arcStats(`APPLIEDDATE BETWEEN DATE '${y-1}-01-01' AND DATE '${priorToday}'${scope}`, stats),
     arcStats(`APPLIEDDATE >= DATE '${monthStart}' AND APPLIEDDATE <= DATE '${monthEnd}'${scope}`, stats,
              "EXTRACT(YEAR FROM APPLIEDDATE),EXTRACT(MONTH FROM APPLIEDDATE)"),
-    arcStats(`ISSUEDDATE IS NULL AND APPLIEDDATE >= DATE '${y-5}-01-01' AND PERMITSTATUS NOT IN ('Canceled','Closed','Denied','Expired','Screened Out')${scope}`, stats)
+    arcStats(`ISSUEDDATE IS NULL AND APPLIEDDATE >= DATE '${y-5}-01-01' AND PERMITSTATUS NOT IN ('Canceled','Closed','Denied','Expired','Screened Out')${scope}${bldg}`, unitStat)
       .catch(() => null),
     arcStats(`APPLIEDDATE >= DATE '${startYear}-01-01' AND ISSUEDDATE IS NOT NULL${scope}`, countStat, yearGroup)
       .catch(() => null),
@@ -5899,27 +6009,29 @@ async function fetchBellevueAnalytics(largeOnly) {
       .catch(() => null),
     arcStats(`APPLIEDDATE >= DATE '${startYear}-01-01' AND (${aduWhere})`, countStat, yearGroup)
       .catch(() => null),
-    arcStats(`APPLIEDDATE >= DATE '${priorToday}' AND DWELLINGUNITSCREATED > 0${scope}`,
-             [{ statisticType: "sum", onStatisticField: "DWELLINGUNITSCREATED", outStatisticFieldName: "units" }],
-             "SUBAREA")
+    arcStats(`APPLIEDDATE >= DATE '${priorToday}' AND DWELLINGUNITSCREATED > 0${scope}${bldg}`, unitStat, "SUBAREA")
       .catch(() => null),
+    arcStats(`APPLIEDDATE >= DATE '${startYear}-01-01'${scope}${bldg}`, unitStat, yearGroup),
+    arcStats(`APPLIEDDATE BETWEEN DATE '${y}-01-01' AND DATE '${today}'${scope}${bldg}`, unitStat),
+    arcStats(`APPLIEDDATE BETWEEN DATE '${y-1}-01-01' AND DATE '${priorToday}'${scope}${bldg}`, unitStat),
   ]);
 
-  const one = rows => ({ permits: +(rows[0]?.permits || 0), units: +(rows[0]?.units || 0), value: +(rows[0]?.value || 0) });
+  const one = (rows, u) => ({ permits: +(rows[0]?.permits || 0), units: +(u[0]?.units || 0), value: +(rows[0]?.value || 0) });
 
   return {
     yearly: yearly
-      .map(r => ({ year: +r.EXPR_1, permits: +r.permits, units: +(r.units || 0), value: +(r.value || 0), removed: null }))
+      .map(r => ({ year: +r.EXPR_1, permits: +r.permits, value: +(r.value || 0), removed: null,
+                   units: +(yearlyU.find(u => +u.EXPR_1 === +r.EXPR_1)?.units || 0) }))
       .filter(r => r.year >= startYear && r.year <= y)
       .sort((a, b) => a.year - b.year),
-    ytd: one(ytd),
-    ytdPrior: one(ytdPrior),
+    ytd: one(ytd, ytdU),
+    ytdPrior: one(ytdPrior, ytdPriorU),
     review: null,  // Bellevue has no plan-review-days field
     monthly: monthly
       .map(r => ({ y: +r.EXPR_1, m: +r.EXPR_2, permits: +r.permits }))
       .sort((a, b) => a.y - b.y || a.m - b.m)
       .map(r => ({ label: fmtMonthLabel(r.y, r.m), permits: r.permits })),
-    pipeline: pipe ? one(pipe).units : null,  // Bellevue has no removed-units field, but pipeline works
+    pipeline: pipe ? +(pipe[0]?.units || 0) : null,  // Bellevue has no removed-units field, but pipeline works
     outcomes: outIssued && outAbandoned
       ? yearly
           .map(r => {
@@ -6227,9 +6339,13 @@ async function loadAnalytics() {
   }
   try {
     const [d] = await Promise.all([analyticsCache.get(key).promise, currentCity === "bellevue" ? checkBellevueGaps() : null]);
+    // A slower response for a scope or city the reader has since left must not overwrite the
+    // one they are looking at. It stays cached for when they come back.
+    if (key !== `${currentCity}:${analyticsScope}`) return;
     renderAnalytics(d);
   } catch (err) {
     analyticsCache.delete(key);
+    if (key !== `${currentCity}:${analyticsScope}`) return;
     document.getElementById("an-stats").innerHTML =
       `<div class="an-stat"><div class="label">Could not load analytics</div><div class="vs">${esc(err.message)}</div></div>`;
   }
@@ -6275,7 +6391,7 @@ function currentState() {
     changed: changedOnly, quiet: quietOnly, proposal: proposalOnly, group: groupBySite,
     layers,
     recent:  recentMode ? recentCount : 0,
-    theme:   currentTheme,
+    theme:   currentTheme, themeChosen,
   };
 }
 function syncState() {
@@ -6310,9 +6426,30 @@ function syncState() {
     if (s.layers.length)      p.set("layers", s.layers.join(","));
     if (s.recent)             p.set("recent", String(s.recent));
     const qs = p.toString();
-    history.replaceState(null, "", qs ? `?${qs}` : window.location.pathname);
+    // A city or view switch gets its own history entry so Back undoes it; filters rewrite
+    // the current entry (one entry per keystroke in the search box would be unusable).
+    const was = new URLSearchParams(window.location.search);
+    const step = historyReady && !inPopState &&
+      ((was.get("city") || "seattle") !== s.city || (was.get("view") || "grid") !== s.view);
+    history[step ? "pushState" : "replaceState"](null, "", qs ? `?${qs}` : window.location.pathname);
   } catch { /* file:// origins can refuse URL rewrites */ }
 }
+let historyReady = false, inPopState = false;
+window.addEventListener("popstate", () => {
+  const q = new URLSearchParams(location.search);
+  const city = q.get("city") === "bellevue" ? "bellevue" : "seattle";
+  const view = ["map", "analytics"].includes(q.get("view")) ? q.get("view") : "grid";
+  inPopState = true;
+  try {
+    // City first: its handler sets currentCity synchronously, so the URL setView rewrites
+    // below already names the right one.
+    if (city !== currentCity) {
+      const sel = document.getElementById("filter-city");
+      sel.value = city; sel.dispatchEvent(new Event("change"));
+    }
+    if (view !== currentView) setView(view); else syncState();
+  } finally { inPopState = false; }
+});
 
 // The inverse of syncState for everything below city/view/scope (those three are restored
 // earlier in init because they change what gets fetched). Returns true if anything was
@@ -6517,13 +6654,25 @@ function initMultiSelect(groupId, allLabel, onChange) {
       : `${n} selected`;
     trigger.classList.toggle("active", n > 0);
   }
-  function close() { panel.hidden = true; }
-  function open() { msCloseFns.forEach(fn => fn()); panel.hidden = false; }
+  function close() { panel.hidden = true; trigger.setAttribute("aria-expanded", "false"); }
+  function open() {
+    msCloseFns.forEach(fn => fn()); panel.hidden = false; trigger.setAttribute("aria-expanded", "true");
+    // Nudge left if the panel would run off the screen (Building Use did, by 3px at 390).
+    panel.style.left = "";
+    const over = panel.getBoundingClientRect().right - (document.documentElement.clientWidth - 8);
+    if (over > 0) panel.style.left = `${-over}px`;
+  }
 
   trigger.addEventListener("click", e => { e.stopPropagation(); panel.hidden ? open() : close(); });
   checks.forEach(c => c.addEventListener("change", () => { updateLabel(); onChange?.(selected()); applyFilters(); }));
   document.addEventListener("click", e => { if (!group.contains(e.target)) close(); });
-  document.addEventListener("keydown", e => { if (e.key === "Escape") close(); });
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Escape") return;
+    // Focus was on a checkbox that is about to be hidden; return it to the trigger.
+    const had = !panel.hidden && panel.contains(document.activeElement);
+    close();
+    if (had) trigger.focus();
+  });
 
   updateLabel();
   msCloseFns.push(close);
@@ -6549,7 +6698,7 @@ function getFilteredList() {
   const useF    = multiSelects["ms-use"].get();
   const typeF   = document.getElementById("filter-type").value;
   const minValF = parseFloat(document.getElementById("filter-minval").value) || MIN_VALUE;
-  const searchF = document.getElementById("search").value.toLowerCase();
+  const searchF = document.getElementById("search").value.trim().toLowerCase();
   const filedF  = document.getElementById("filter-filed").value;
   const filedFrom = FILED_RANGES[filedF] ? FILED_RANGES[filedF]() : null;
   const undated = [];
@@ -6564,7 +6713,8 @@ function getFilteredList() {
     if (!neighborhoodMatch(p, nbF)) return false;
     // For Bellevue permits without valuation (included by type), skip the value filter
     const cost = parseFloat(p.estprojectcost) || 0;
-    if (cost < minValF && !(p._city === "bellevue" && !p.estprojectcost)) return false;
+    // …but only at the default tier: at "$50M+" they made up 2,896 of the 2,970 rows shown.
+    if (cost < minValF && !(p._city === "bellevue" && !p.estprojectcost && minValF <= MIN_VALUE)) return false;
     if (statusF.length && !statusF.includes(getStatus(p))) return false;
     if (useF.length && !useF.includes(getBuildingUse(p))) return false;
     // "Site work" cuts across the permit-type buckets — it's a description-text signal, not a
@@ -6627,7 +6777,7 @@ function exportCSV() {
       neighborhoodOf(parseFloat(p.latitude), parseFloat(p.longitude)) || "",
       statusLabel(getStatus(p)), p.statuscurrent || "",
       getPermitTypeLabel(p).label, useLabel(getBuildingUse(p)),
-      extractUnits(p) || "", parseFloat(p.estprojectcost) || "",
+      extractUnits(p) || "", (groupBySite ? p._siteMaxVal : parseFloat(p.estprojectcost)) || "",
       (p.applieddate || "").slice(0, 10), (p.issueddate || "").slice(0, 10),
       (p.finaleddate || p.completeddate || "").slice(0, 10),
       cofo ? (cofo.date || "on file") : "", cofo ? cofo.type : "",
@@ -6670,7 +6820,7 @@ function updateStats(permits) {
   const office   = list.filter(p => ["office","mixed-use","commercial"].includes(getBuildingUse(p))).length;
   const totalVal = groupBySite
     ? list.reduce((s, p) => s + (p._siteMaxVal || 0), 0)
-    : permits.reduce((s, p) => s + (parseFloat(p.estprojectcost)||0), 0);
+    : permits.reduce((s, p) => s + costOf(p), 0);
 
   document.getElementById("stat-total").textContent       = list.length.toLocaleString();
   document.getElementById("stat-multifamily").textContent = mf.toLocaleString();
@@ -6683,16 +6833,35 @@ async function fetchSiteHistory(bounds) {
   if (!bounds) return [];
   const w = `latitude >= ${bounds.minLat} AND latitude <= ${bounds.maxLat} ` +
             `AND longitude >= ${bounds.minLon} AND longitude <= ${bounds.maxLon}`;
-  const params = new URLSearchParams({
-    "$select": "permitnum,originaladdress1,issueddate,applieddate,permittypemapped,permittypedesc,permitclassmapped,statuscurrent,description,estprojectcost",
-    "$limit": "5000",
-    "$order": "issueddate DESC",
-    "$where": w
-  });
-  if (APP_TOKEN) params.set("$$app_token", APP_TOKEN);
-  const res = await fetch(`${API}?${params}`);
-  if (!res.ok) { console.warn("fetchSiteHistory failed:", res.status); return []; }
-  return res.json();
+  // Paged, newest application first with undated rows LAST. This used to be one request for
+  // 5,000 rows ordered `issueddate DESC`, and Socrata sorts nulls first on DESC: 24 of 37
+  // neighbourhoods have more rows than that, so the never-issued permits filled the page and
+  // Central District, West Seattle and Beacon Hill came back with no issued permit at all.
+  // The largest neighbourhood is ~20,000 rows; the cap is a guard, and hitting it is reported
+  // (`partial`) rather than passed off as the whole history.
+  const SIZE = 5000, MAX_PAGES = 6;
+  const page = async (i) => {
+    const params = new URLSearchParams({
+      "$select": "permitnum,originaladdress1,issueddate,applieddate,permittypemapped,permittypedesc,permitclassmapped,statuscurrent,description,estprojectcost",
+      "$limit": String(SIZE),
+      "$offset": String(i * SIZE),
+      "$order": "applieddate DESC NULL LAST, permitnum ASC",
+      "$where": w
+    });
+    if (APP_TOKEN) params.set("$$app_token", APP_TOKEN);
+    const res = await fetchRetry(`${API}?${params}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  };
+  const all = await page(0);
+  let last = all.length;
+  for (let i = 1; last === SIZE && i < MAX_PAGES; i += 2) {
+    const got = await Promise.all([page(i), i + 1 < MAX_PAGES ? page(i + 1) : []]);
+    for (const b of got) { all.push(...b); }
+    last = got[0].length < SIZE ? 0 : got[1].length;
+  }
+  all.partial = last === SIZE;
+  return all;
 }
 
 // ── Populate neighborhood dropdown ────────────────────────────────────────────
@@ -6717,9 +6886,15 @@ async function init() {
   const urlParams = new URLSearchParams(window.location.search);
   const stored    = loadStoredState();
   const urlSearch = urlParams.get("search");
-  const city  = [urlParams.get("city"), stored.city].find(c => c === "bellevue" || c === "seattle");
-  const view  = [urlParams.get("view"), stored.view].find(v => ["grid", "map", "analytics"].includes(v));
-  const scope = urlParams.get("scope") !== null ? urlParams.get("scope") === "large" : stored.scope === true;
+  // A URL carrying any of our parameters is a link, and syncState leaves defaults out of
+  // links: no `city` means Seattle and no `view` means the list. Falling back to this
+  // browser's saved city and view opened ?nb=Ballard on Bellevue's analytics and dropped the
+  // filter, and sent feed links (?permit=…) to the wrong city. Saved city and view apply to
+  // a bare URL only.
+  const isLink = urlParams.has("permit") || STATE_KEYS.some(k => urlParams.has(k));
+  const city  = [urlParams.get("city"), isLink ? "seattle" : stored.city].find(c => c === "bellevue" || c === "seattle");
+  const view  = [urlParams.get("view"), isLink ? "grid" : stored.view].find(v => ["grid", "map", "analytics"].includes(v));
+  const scope = urlParams.get("scope") !== null ? urlParams.get("scope") === "large" : (!isLink && stored.scope === true);
   if (city && city !== currentCity) {
     currentCity = city;
     document.getElementById("filter-city").value = city;
@@ -6745,20 +6920,10 @@ async function init() {
   restoreFilterState(urlParams, urlHasFilter ? {} : stored);
   if (view && view !== "grid") setView(view);
   syncCityOnlyButtons();
+  const initGen = dataGeneration;
   try {
-    // Street activity starts now but is deliberately NOT awaited. It only feeds badges and
-    // the Street Work filter, which is off by default — nothing the first paint depends on.
-    // Its ArcGIS query costs up to 9.2s on a cold result cache (measured 9,196ms, against
-    // 1.0-1.2s for the permit pages it races), and because it sat in this Promise.all it
-    // held the card grid at 9.0s when the data actually needed was ready at 1.5s. Repainting
-    // when it lands fills the badges in afterwards.
-    //
-    // preserveView, and gated on the generation: this can land up to 9s late, by which point
-    // the user may have paged the grid, opened a popup, panned the map, or switched city
-    // entirely. A plain applyFilters() here undid all of that. The generation check also
-    // stops a Seattle response from repainting a Bellevue view, where the data cannot even
-    // be used. Note .then runs on failure too — fetchStreetActivity catches internally — so
-    // this must be cheap and side-effect-free when nothing arrived.
+    // Street activity: not awaited, repainted when it lands — see the city handler below,
+    // which carries the full note.
     if (currentCity !== "bellevue") {
       const streetGen = dataGeneration;
       fetchStreetActivity()
@@ -6769,7 +6934,12 @@ async function init() {
         .catch(() => {});
     }
 
-    allPermits = currentCity === "bellevue" ? await fetchBellevuePermits() : await fetchPermits();
+    // Same gate as the city handler: switching city before this first load lands used to
+    // leave Seattle's rows under a Bellevue title. The switch owns the page from then on.
+    const gen = dataGeneration;
+    const loaded = currentCity === "bellevue" ? await fetchBellevuePermits() : await fetchPermits();
+    if (gen !== dataGeneration) return;
+    allPermits = loaded;
     if (currentCity === "bellevue") checkBellevueGaps();
     computeWatchChanges();
     applyFilters();
@@ -6796,7 +6966,13 @@ async function init() {
     const cityLabel = currentCity === "bellevue" ? "Bellevue" : "Seattle";
     document.getElementById("last-updated").textContent =
       `${cityLabel} · ${allPermits.length.toLocaleString()} permits loaded · select a neighborhood for site history`;
+    // A neighbourhood restored from a link or a saved visit was shown in the dropdown without
+    // its site history ever being fetched; run the same handler a manual pick does.
+    const nbSel = document.getElementById("filter-neighborhood");
+    if (nbSel.value) nbSel.dispatchEvent(new Event("change"));
+    historyReady = true;
   } catch (err) {
+    if (initGen !== dataGeneration) return;
     document.getElementById("grid-view").innerHTML = `
       <div class="state-msg">
         <div class="icon">⚠️</div>
@@ -6821,16 +6997,24 @@ document.getElementById("filter-neighborhood").addEventListener("change", async 
       history = cfg ? await fetchBellevueSiteHistory(cfg.subarea) : [];
     } else {
       const bounds = NEIGHBORHOODS[nbF];
-      history = await fetchSiteHistory(bounds);
+      // A failed request used to come back as [] and read "0 site history records loaded".
+      try { history = await fetchSiteHistory(bounds); }
+      catch (e) { console.warn("fetchSiteHistory failed:", e); history = null; }
     }
     // A later selection landed first and already claimed historyGeneration — this response
     // is for a neighborhood that's no longer selected, so applying it would silently show
     // the wrong place's history under the current one's name.
     if (gen !== historyGeneration) return;
+    if (!history) {
+      document.getElementById("last-updated").textContent =
+        `${nbF} · site history could not be loaded — pick the neighborhood again to retry`;
+      return;
+    }
     buildAddressIndex(history);
     historyLoaded = true;
     document.getElementById("last-updated").textContent =
-      `${nbF} · ${history.length} site history records loaded`;
+      `${nbF} · ${history.length.toLocaleString()} site history records loaded` +
+      (history.partial ? " (newest only — older permits not shown)" : "");
     applyFilters();
   } else {
     const cityLabel = currentCity === "bellevue" ? "All Bellevue" : "All Seattle";
@@ -6844,6 +7028,8 @@ document.getElementById("filter-neighborhood").addEventListener("change", async 
 document.getElementById("filter-city").addEventListener("change", async function() {
   currentCity = this.value;
   const gen = ++dataGeneration;   // captured below; a superseded switch discards its result
+  historyGeneration++;
+  historyReady = true;            // a city switch by hand is always worth a Back step            // a history response still in flight belongs to the old city
   allPermits = [];
   addressIndex = new Map();
   historyLoaded = false;
@@ -6956,7 +7142,12 @@ document.getElementById("btn-group").addEventListener("click", () => {
     trigger.setAttribute("aria-expanded", "true");
   });
   document.addEventListener("click", e => { if (!group.contains(e.target)) close(); });
-  document.addEventListener("keydown", e => { if (e.key === "Escape") close(); });
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Escape") return;
+    const had = !panel.hidden && panel.contains(document.activeElement);
+    close();
+    if (had) trigger.focus();
+  });
   msCloseFns.push(close);
   // Every item in here is a one-shot action, so the menu always closes behind it. Copy link
   // is the exception: it rewrites its own label to confirm, which you can't read once the
