@@ -821,6 +821,10 @@ for (const f of FRESHNESS) {
 // day 14 of the stall. Back-tested over 386 days, 20-60 fires on every stall day and no other.
 // Each count gets one retry: a single 8 s timeout used to drop the Bellevue line entirely,
 // which read as "the stall has cleared" (seen locally 11-25 and 11-29).
+// Issuance floor removed 2026-12-14: the whole layer froze on 12-08, the 6-day issued count ran
+// down to 0, and on 12-14 this check read CLEAN and the City-data issue closed on day 27 of the
+// stall — a day before the 7-day staleness line could take over. Completions alone decide now:
+// over 2025-11-10 -> 2026-11-16 the lowest healthy 6-day count is 139 (149 over New Year).
 if (ep.bellevue) {
   const D = ms => new Date(ms).toISOString().slice(0, 10), since = D(Date.now() - 45 * 86400000);
   const recent = D(Date.now() - 6 * 86400000), today = D(Date.now());
@@ -839,12 +843,14 @@ if (ep.bellevue) {
       const gaps = [];
       if (issued.val === 0) gaps.push(`no project values (0 of ${issued.n.toLocaleString()} permits issued in the last 45 days)`);
       if (!finaled || finaled.n === 0) gaps.push("no completion dates in the last 45 days");
-      else if (issued6?.n >= 40 && finaled6 && finaled6.n <= 5) {
+      else if (finaled6 && finaled6.n <= 5) {
         // Named by the last date that did arrive, so the line reads the same every day it lasts.
         const newest = await again(() => fetch(arcMax(ep.bellevue, "FINALEDDATE").replace("where=1%3D1", "where=" + encodeURIComponent(`FINALEDDATE <= DATE '${today}'`)),
           { signal: AbortSignal.timeout(8000) }).then(r => r.json()).then(j => j.features?.[0]?.attributes?.m)).catch(() => null);
-        gaps.push(`no completion dates since ${Number.isFinite(newest) ? D(newest) : "last week"} while still issuing permits ` +
-          `(${finaled6.n} completed against ${issued6.n} issued in the last 6 days) — existing permits have stopped updating`);
+        // Wording unchanged while permits are still issued, so the issue's seen-line key holds.
+        gaps.push(`no completion dates since ${Number.isFinite(newest) ? D(newest) : "last week"} ` + (issued6?.n >= 40
+          ? `while still issuing permits (${finaled6.n} completed against ${issued6.n} issued in the last 6 days) — existing permits have stopped updating`
+          : `(${finaled6.n} completed in the last 6 days) — the layer has stopped updating`));
       }
       freshness["Bellevue fields"] = gaps.length ? gaps.join("; ") : `values on ${issued.val} of ${issued.n} recent permits, ${finaled.n} recent completions`;
       if (gaps.length) {

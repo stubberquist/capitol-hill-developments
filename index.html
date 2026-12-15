@@ -6,6 +6,10 @@
   <title>Large Developments Viewer</title>
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com; img-src 'self' https://*.basemaps.cartocdn.com https://web.seattle.gov data:; connect-src https://data.seattle.gov https://services1.arcgis.com https://services.arcgis.com https://web.seattle.gov; manifest-src 'self'; worker-src 'self'; font-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="theme-color" content="#0f1117" />
+  <!-- The page has its own light and dark themes. Declared here, not from the theme script:
+       Safari 27.3's Adaptive Dark Mode darkens any light page that doesn't say so at load,
+       which would recolour the light theme around its untouched charts and map tiles. -->
+  <meta name="color-scheme" content="light dark" />
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="apple-touch-icon" href="icon-192.png" />
   <!-- Without this the browser probes /favicon.ico on every load and 404s. Reuses the PWA
@@ -2891,8 +2895,11 @@ function expiryMissing() {
 // 45 days is slow to notice a field that stops: from 2026-11-16 the layer kept adding new
 // permits but stopped updating existing ones, so nothing was marked Completed and the 45-day
 // count would have stayed above zero until New Year. Two 6-day counts catch it within the
-// week: still issuing (100+) with almost no completions (5 or fewer; a normal weekday has
-// 35-82). Same rule as health-check.mjs, which checks this notice against the City's feed.
+// week: almost no completions (5 or fewer; a normal weekday has 35-82). It also required 40+
+// permits issued in those 6 days until 2026-12-14: the whole layer froze on 12-08, issuance
+// ran down to 0 and this notice disappeared on day 27 of the stall. The lowest healthy 6-day
+// completion count in 13 months is 139, so completions alone decide.
+// Same rule as health-check.mjs, which checks this notice against the City's feed.
 const BELLEVUE_GAPS = { values: false, finals: false };
 let bellevueGapsCheck = null, bellevueGapsSettled = false;   // settled: read by health-check.mjs
 function checkBellevueGaps() {
@@ -2901,17 +2908,16 @@ function checkBellevueGaps() {
       const since = isoDate(new Date(Date.now() - 45 * 864e5)), today = isoDate(new Date());
       const recent = isoDate(new Date(Date.now() - 6 * 864e5));
       const count = (field, name) => ({ statisticType: "count", onStatisticField: field, outStatisticFieldName: name });
-      const [[issued], [finaled], [issued6], [finaled6]] = await Promise.all([
+      const [[issued], [finaled], [finaled6]] = await Promise.all([
         arcStats(`ISSUEDDATE >= DATE '${since}'`, [count("ObjectId", "n"), count("VALUATION", "val")]),
         arcStats(`FINALEDDATE >= DATE '${since}' AND FINALEDDATE <= DATE '${today}'`, [count("ObjectId", "n")]),
-        arcStats(`ISSUEDDATE >= DATE '${recent}'`, [count("ObjectId", "n")]),
         arcStats(`FINALEDDATE >= DATE '${recent}' AND FINALEDDATE <= DATE '${today}'`, [count("ObjectId", "n")]),
       ]);
       // 200: Bellevue issues ~1,400 permits a month, so fewer means the layer itself is thin
       // and the freshness of its fields can't be judged from it.
       if (!issued || issued.n < 200) return;
       BELLEVUE_GAPS.values = issued.val === 0;
-      BELLEVUE_GAPS.finals = !finaled || finaled.n === 0 || (issued6?.n >= 40 && !!finaled6 && finaled6.n <= 5);
+      BELLEVUE_GAPS.finals = !finaled || finaled.n === 0 || (!!finaled6 && finaled6.n <= 5);
       if ((BELLEVUE_GAPS.values || BELLEVUE_GAPS.finals) && currentCity === "bellevue") scheduleSourceRepaint();
     } catch { /* leave both false */ } finally { bellevueGapsSettled = true; }
   })();
@@ -6858,7 +6864,10 @@ async function fetchSiteHistory(bounds) {
   for (let i = 1; last === SIZE && i < MAX_PAGES; i += 2) {
     const got = await Promise.all([page(i), i + 1 < MAX_PAGES ? page(i + 1) : []]);
     for (const b of got) { all.push(...b); }
-    last = got[0].length < SIZE ? 0 : got[1].length;
+    // When the pair's second slot is past the cap it is a literal [], which used to read as
+    // "ran out of rows" — so `partial` could never be true (2026-12-07). A full last page
+    // at the cap means there may be more.
+    last = got[0].length < SIZE ? 0 : (i + 1 < MAX_PAGES ? got[1].length : SIZE);
   }
   all.partial = last === SIZE;
   return all;
@@ -6916,7 +6925,9 @@ async function init() {
   // link opened here must not be narrowed by this browser's last search or flags
   // (?proposal=1 after an earlier search for "2300 7th" listed 2 permits, not 1,582). Saved
   // filters still restore on a bare URL, or one that only picks the city, view or scope.
-  const urlHasFilter = STATE_KEYS.some(k => !["city", "view", "scope"].includes(k) && urlParams.has(k));
+  // A ?permit= link counts too: with a saved search of "zzz" it opened the details window
+  // over an empty list and wrote &search=zzz into the address bar (2026-12-07).
+  const urlHasFilter = urlParams.has("permit") || STATE_KEYS.some(k => !["city", "view", "scope"].includes(k) && urlParams.has(k));
   restoreFilterState(urlParams, urlHasFilter ? {} : stored);
   if (view && view !== "grid") setView(view);
   syncCityOnlyButtons();

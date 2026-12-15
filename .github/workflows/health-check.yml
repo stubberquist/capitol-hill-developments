@@ -42,7 +42,10 @@ jobs:
         if: github.event_name == 'push'
         run: |
           for i in $(seq 1 40); do
-            if curl -sf --max-time 20 "https://stubberquist.github.io/capitol-hill-developments/?cb=$GITHUB_SHA" | cmp -s - index.html; then echo "live after $((i * 15)) s"; exit 0; fi
+            # Both files: a push that changes only sw.js would otherwise pass at once on the
+            # unchanged page and check the old worker.
+            if curl -sf --max-time 20 "https://stubberquist.github.io/capitol-hill-developments/?cb=$GITHUB_SHA" | cmp -s - index.html \
+              && curl -sf --max-time 20 "https://stubberquist.github.io/capitol-hill-developments/sw.js?cb=$GITHUB_SHA" | cmp -s - sw.js; then echo "live after $((i * 15)) s"; exit 0; fi
             sleep 15
           done
           echo "::error::The pushed index.html was not live after 10 minutes"; exit 1
