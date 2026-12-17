@@ -3167,7 +3167,8 @@ function startBackgroundJoins() {
         ACTIVITY = idx; activityLoaded = true;
         setSource("activity", "ok");
       }
-      settle(false);
+      // Quiet is a filter on this join, so with it on the map's pins change too.
+      settle(quietOnly);
     })
     .catch(e => { if (gen === dataGeneration) setSource("activity", "unavailable", e.message); });
 
@@ -3924,7 +3925,10 @@ function fmtValue(v) {
 const cardDateFmt = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "short", day: "numeric" });
 function fmtDate(d) {
   if (!d) return "—";
-  const t = new Date(d);
+  // A bare "YYYY-MM-DD" (certificate dates, the trade-permit join) parses as UTC midnight,
+  // which is the previous evening in Seattle and printed a day early. Read it as local
+  // midnight, like the Socrata timestamps ("…T00:00:00.000") already are.
+  const t = new Date(/^\d{4}-\d{2}-\d{2}$/.test(d) ? d + "T00:00:00" : d);
   // Intl's format() throws a RangeError on an invalid date where toLocaleDateString
   // quietly returned the string "Invalid Date". Neither is worth showing, so unparseable
   // input takes the same em-dash as a missing one.
@@ -5567,16 +5571,12 @@ function renderMap(permits) {
   // current filter matches, and its colour and size describe those matches — but the popup
   // reads from this, so clicking a site under "In Progress" still shows the rest of that
   // address's history rather than pretending the site is only what survived the filter.
-  const siteAll = new Map();
-  (allPermits || []).forEach(p => {
-    const lat = parseFloat(p.latitude);
-    const lon = parseFloat(p.longitude);
-    if (!lat || !lon) return;
-    const key = `${lat},${lon}`;
-    let arr = siteAll.get(key);
-    if (!arr) { arr = []; siteAll.set(key, arr); }
-    arr.push(p);
-  });
+  // Cached per allPermits array: it only changes when the data reloads, and rebuilding it
+  // over ~11k permits on every filter change or search keystroke was wasted work.
+  const siteAll = siteAllFor(allPermits);
+  const actT = new Map();   // permit → lastActivityDate, computed once per render, not per comparison
+  const act = p => { let t = actT.get(p); if (t === undefined) { t = lastActivityDate(p); actT.set(p, t); } return t; };
+  const toAdd = [];
 
   const sites = new Map();
   permits.forEach(p => {
@@ -5593,12 +5593,12 @@ function renderMap(permits) {
   sites.forEach(site => {
     // Most recently active permit represents the site: it decides the pin's colour and
     // opens first in the popup, matching how the grid orders things.
-    site.permits.sort((a, b) => lastActivityDate(b) - lastActivityDate(a));
+    site.permits.sort((a, b) => act(b) - act(a));
     const rep = site.permits[0];
     // Which of this address's permits passed the filter, so the popup can mark the rest.
     site.matched = new Set(site.permits.map(x => x.permitnum));
     site.all = (siteAll.get(site.key) || site.permits)
-      .slice().sort((a, b) => lastActivityDate(b) - lastActivityDate(a));
+      .slice().sort((a, b) => act(b) - act(a));
     const status = getStatus(rep);
 
     // Largest single permit rather than the sum. Permits at one address routinely revise
@@ -5627,7 +5627,7 @@ function renderMap(permits) {
         : (rep.originaladdress1 || "Address unknown"),
     });
     circle._permitMeta = { units: unitsN, status };
-    if (clusterGroup) clusterGroup.addLayer(circle); else circle.addTo(map);
+    if (clusterGroup) toAdd.push(circle); else circle.addTo(map);
     // Leaflet passes the layer to a function popup, which lets "Show on Map" stash which
     // permit it wants opened. Consumed once so a later ordinary click still opens on the
     // site's own default.
@@ -5639,6 +5639,28 @@ function renderMap(permits) {
 
     markers.push(circle);
   });
+  // One bulk add: markercluster clusters the whole batch in a single pass, where ~5,900
+  // separate addLayer calls each re-ran its clustering.
+  if (clusterGroup && toAdd.length) clusterGroup.addLayers(toAdd);
+}
+
+// Every permit at each coordinate, keyed by the allPermits array it came from.
+let siteAllCache = { src: null, len: -1, map: null };
+function siteAllFor(list) {
+  list = list || [];
+  if (siteAllCache.src === list && siteAllCache.len === list.length) return siteAllCache.map;
+  const m = new Map();
+  list.forEach(p => {
+    const lat = parseFloat(p.latitude);
+    const lon = parseFloat(p.longitude);
+    if (!lat || !lon) return;
+    const key = `${lat},${lon}`;
+    let arr = m.get(key);
+    if (!arr) { arr = []; m.set(key, arr); }
+    arr.push(p);
+  });
+  siteAllCache = { src: list, len: list.length, map: m };
+  return m;
 }
 
 // ── Analytics ─────────────────────────────────────────────────────────────────
@@ -6799,7 +6821,7 @@ function exportCSV() {
   });
   const csv = "﻿" + [header.map(csvCell).join(","), ...body].join("\r\n");
 
-  const stamp = new Date().toISOString().slice(0, 10);
+  const stamp = seattleDay();
   const nb = document.getElementById("filter-neighborhood")?.value;
   const name = `permits-${(nb || (currentCity === "bellevue" ? "bellevue" : "seattle"))
     .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}-${stamp}.csv`;
@@ -6940,7 +6962,9 @@ async function init() {
       fetchStreetActivity()
         .then(() => {
           if (streetGen !== dataGeneration) return;
-          if (allPermits && allPermits.length) applyFilters({ preserveView: true });
+          // Street work is a filter as well as a badge: with it on, the map's pins depend
+          // on this data, so the markers need rebuilding too.
+          if (allPermits && allPermits.length) applyFilters({ preserveView: true, remap: streetWorkOnly });
         })
         .catch(() => {});
     }
@@ -7086,7 +7110,9 @@ document.getElementById("filter-city").addEventListener("change", async function
       fetchStreetActivity()
         .then(() => {
           if (streetGen !== dataGeneration) return;
-          if (allPermits && allPermits.length) applyFilters({ preserveView: true });
+          // Street work is a filter as well as a badge: with it on, the map's pins depend
+          // on this data, so the markers need rebuilding too.
+          if (allPermits && allPermits.length) applyFilters({ preserveView: true, remap: streetWorkOnly });
         })
         .catch(() => {});
     }

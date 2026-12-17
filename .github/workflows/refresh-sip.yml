@@ -82,10 +82,18 @@ jobs:
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add index.html whats-new.html feed.xml
-          git diff --cached --quiet || (
-            git commit -m "chore: refresh embedded data $(date +%Y-%m-%d)" &&
-            git push
-          )
+          git diff --cached --quiet && exit 0
+          git commit -m "chore: refresh embedded data $(date +%Y-%m-%d)"
+          # A push to main while this ran (the owner, or the weekly review's follow-up, as on
+          # 2026-08-24) made a bare `git push` fail non-fast-forward and threw the week's data
+          # away. Rebase onto whatever landed and try again a few times before giving up.
+          for i in 1 2 3; do
+            git push && exit 0
+            echo "::notice::Push rejected (attempt $i) — rebasing onto origin/main and retrying"
+            sleep $((i * 5))
+            git pull --rebase origin main || { git rebase --abort || true; break; }
+          done
+          echo "::error::Could not push the refreshed data after 3 attempts"; exit 1
 
       # Workflow status alone doesn't prove anything shipped — a Pages deploy can fail after a
       # clean push and silently leave the old build up. This checks what's actually served.
