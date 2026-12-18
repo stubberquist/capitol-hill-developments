@@ -44,20 +44,25 @@ jobs:
       # a separate config file, included automatically).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
+      # Each script runs through run-refresh-step.sh, which puts its files back and records the
+      # failure if it aborts, then lets the next script run. Until 2026-12 one script's abort
+      # (the design-review library down, say) skipped every later step, so market data, rezones
+      # and What's New all missed the week too. "Fail if any refresh script failed" below turns
+      # a recorded failure back into a red run and an issue, after the rest has shipped.
       - name: Scan Seattle's permit records for design proposal packets
-        run: bash refresh-dr-index.sh
+        run: bash run-refresh-step.sh "Design proposal index" refresh-dr-index.sh
 
       - name: Fetch and embed market data (Zillow + FRED)
-        run: bash refresh-market-data.sh
+        run: bash run-refresh-step.sh "Market data (Zillow + FRED)" refresh-market-data.sh
 
       # Recomputed rather than pinned, so the index self-corrects as Council adopts pieces
       # of the rezone: an ordinance that passes lands in the live zoning layer, and those
       # polygons drop out of "pending" on the next weekly refresh without anyone touching the code.
       - name: Recompute pending-rezone index
-        run: bash refresh-rezone-index.sh
+        run: bash run-refresh-step.sh "Pending rezone index" refresh-rezone-index.sh
 
       - name: Build weekly digest (whats-new.html + feed.xml)
-        run: bash build-whats-new.sh
+        run: bash run-refresh-step.sh "What's New page and RSS feed" build-whats-new.sh
 
       # The refresh scripts rewrite constants inside the app's only script tag by regex.
       # They are well guarded — each aborts unless it replaced exactly once and the payload
@@ -83,7 +88,11 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add index.html whats-new.html feed.xml
           git diff --cached --quiet && exit 0
-          git commit -m "chore: refresh embedded data $(date +%Y-%m-%d)"
+          MSG="chore: refresh embedded data $(date +%Y-%m-%d)"
+          if [ -s "$RUNNER_TEMP/refresh-failures" ]; then
+            MSG="$MSG (partial; failed: $(sed -E 's/.*\(([^,]+), exit [0-9]+\)$/\1/' "$RUNNER_TEMP/refresh-failures" | paste -sd ' ' -))"
+          fi
+          git commit -m "$MSG"
           # A push to main while this ran (the owner, or the weekly review's follow-up, as on
           # 2026-08-24) made a bare `git push` fail non-fast-forward and threw the week's data
           # away. Rebase onto whatever landed and try again a few times before giving up.
@@ -139,6 +148,17 @@ jobs:
           if [ "$CODE" -eq 3 ]; then echo "::warning::A City data source is down upstream (exit 3) — the site is handling it"; exit 0; fi
           echo "::error::Live site is serving this build but the page is broken (exit $CODE)"
           exit 1
+
+      # The data that did refresh has shipped and been checked by now. If any script failed,
+      # fail the run here so the issue below opens and names it.
+      - name: Fail if any refresh script failed
+        run: |
+          if [ -s "$RUNNER_TEMP/refresh-failures" ]; then
+            echo "::error::Some refresh scripts failed; their data keeps last week's values:"
+            cat "$RUNNER_TEMP/refresh-failures"
+            exit 1
+          fi
+          echo "All refresh scripts succeeded"
 
       # Deliberately the LAST step, and deliberately `if: always()`. This used to sit before
       # "Commit if changed" and end in a bare `exit 1`, which meant crossing the budget would
@@ -203,8 +223,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          RUN="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          if [ -s "$RUNNER_TEMP/refresh-failures" ]; then
+            BODY=$(printf 'These refresh scripts failed, so their data keeps last week'"'"'s values; the other scripts ran as usual (see the logs for how the rest of the run went).\n\n```\n%s\n```\n\nLogs: %s\n' "$(cat "$RUNNER_TEMP/refresh-failures")" "$RUN")
+          else
+            BODY="The scheduled embedded-data refresh (design proposals / Zillow / FRED / pending rezones) failed. Logs: $RUN"
+          fi
           gh issue create \
             --repo "$GITHUB_REPOSITORY" \
             --title "Weekly data refresh failed — $(date +%Y-%m-%d)" \
-            --body "The scheduled embedded-data refresh (design proposals / Zillow / FRED / pending rezones) failed. Logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            --body "$BODY" \
             || true

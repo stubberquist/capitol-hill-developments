@@ -190,7 +190,22 @@ if len(failed2) > len(extra) * 0.05:
 print(f"linked records: {n_same} same-number -EG, {n_named} named in files, {n_ss} land-use records linked via Shaping Seattle; "
       f"{len(extra)} extra records looked up, {len(failed2)} failed")
 
-index, from_linked = {}, 0
+# Last week's index, as embedded now. A lookup that failed this week says nothing about the
+# record, so its entry is carried forward rather than dropped: up to 5% of lookups may fail
+# (the rule above), and until 2026-12 each one silently stripped that card's Design Proposal
+# link for a week. The same goes for a record whose packet was only ever found on a linked
+# record whose own lookup failed.
+prev = {}
+pm = re.search(r'const DR_INDEX_PACKED = "([^"\n]*)";', html)
+if pm and pm.group(1):
+    n = 0
+    for pair in pm.group(1).split(","):
+        gap, doc, mb = (pair.split(":") + ["", ""])[:3]
+        n += int(gap)
+        prev[f"{n}-LU"] = (int(doc), int(mb) if mb else "")
+failed_set, failed2_set = set(failed), set(failed2)
+
+index, from_linked, carried = {}, 0, 0
 for i in ids:
     best = pick(docs.get(i, []))
     if best is None:
@@ -202,9 +217,20 @@ for i in ids:
         # the city's server sends no length and packets run to 70 MB.
         size = int(best.get("documentFileSize") or 0)
         index[i] = (int(best["id"]), round(size / 1e6) if size > 0 else "")
-print(f"{len(index)} land-use records with a proposal ({from_linked} found only on a linked record)")
+    elif i in prev and (i in failed_set or linked[i] & failed2_set):
+        index[i] = prev[i]; carried += 1
+print(f"{len(index)} land-use records with a proposal ({from_linked} found only on a linked record, "
+      f"{carried} carried forward from last week after a failed lookup)")
 if len(index) < 400:
     sys.exit(f"ERROR: only {len(index)} proposals found — refusing to embed a suspiciously small index")
+# The 400 floor is about a third of today's ~1,160, so it only catches a near-total loss. Also
+# compare with last week, counting only records still in this week's population (a change to
+# MIN_VALUE moves that legitimately). Packets are almost never withdrawn, so losing more than a
+# tenth in a week means the library or the matching broke, not that Seattle changed.
+prev_in_scope = sum(1 for i in ids if i in prev)
+if prev_in_scope and len(index) < prev_in_scope * 0.9:
+    sys.exit(f"ERROR: {len(index)} proposals found against {prev_in_scope} last week for the same records — "
+             f"refusing to drop more than 10%; last week's index stays in place")
 
 # Packed as "gap:docId:MB,…" over the sorted numeric project numbers (every key is NNNNNNN-LU;
 # MB is empty when the library gave no size). Delta-packed because it matters against the size budget.
