@@ -101,6 +101,8 @@ const EXPECT_ANALYTICS = { charts: 8 };
 // trigger) the embedded index would quietly freeze while this reported CLEAN indefinitely.
 // 10 days gives the weekly refresh a missed run plus slack before it complains.
 const MAX_DATA_AGE_DAYS = 10;
+// Months the newest market-data month may trail the current Seattle month. See the market check.
+const MAX_MARKET_MONTHS_BEHIND = 3;
 
 // Direct queries to each optional source, used only when the page reports it unavailable or
 // unsettled. `match` attributes console errors and failed requests to the source.
@@ -164,12 +166,53 @@ function cleanup() {
 process.on("exit", cleanup);
 for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => { cleanup(); process.exit(2); });
 
-const watchdog = setTimeout(() => {
+const startedAt = Date.now();
+const watchdog = setTimeout(async () => {
+  // A run that ran out of time because the PAGE locked up is a site failure, not a checker one.
+  const frozen = await pageFrozen().catch(() => null);
+  if (frozen) reportFrozen(frozen, "the run's time budget ran out");
   console.error(`health-check: exceeded ${RUN_BUDGET_MS}ms budget — treating as CHECK FAILURE`);
   cleanup();
   process.exit(2);
 }, RUN_BUDGET_MS);
 watchdog.unref();
+
+// ── Frozen page ───────────────────────────────────────────────────────────────
+// A page whose own script locks up its main thread (an endless loop, a runaway redraw) stops
+// answering the DevTools protocol, so every probe after that just times out. Until 2026-12
+// that ended as "the check could not run" (exit 2): a CDP timeout or the watchdog fired, the
+// workflow retried once, warned, stayed green and opened nothing. The one failure that takes
+// the page down for every reader was the one failure this check could not report.
+// So when a call times out, ask two things. Does Chrome itself still answer? Its HTTP endpoint
+// is served by the browser process, not the page. And does the page answer a trivial
+// evaluate? That queues behind whatever the page's main thread is doing, so a page that is
+// merely busy answers within seconds and a frozen one never does. Chrome up and page silent is
+// a frozen page: a SITE problem (exit 1). Anything else stays a checker failure (exit 2).
+const FREEZE_PROBE_MS = 15_000;
+let cdpPort = null, pageCrashed = false;
+async function pageFrozen() {
+  if (pageCrashed) return "the page crashed: Chrome's renderer process for it died (often the page running out of memory)";
+  if (!cdp || !cdpPort) return null;
+  const browserUp = await fetch(`http://127.0.0.1:${cdpPort}/json/version`, { signal: AbortSignal.timeout(5000) })
+    .then(r => r.ok, () => false);
+  if (!browserUp) return null;
+  const pageUp = await Promise.race([
+    // A rejection that is not our own timeout (socket closed, target gone) proves nothing either way.
+    cdp.send("Runtime.evaluate", { expression: "1", returnByValue: true }).then(() => true, () => null),
+    new Promise(r => setTimeout(() => r(false), FREEZE_PROBE_MS)),
+  ]);
+  if (pageUp !== false) return null;
+  return `the page froze: its main thread did not answer a trivial script for ${FREEZE_PROBE_MS / 1000} s while Chrome itself was running (an endless loop or runaway work in the page's own script)`;
+}
+// Printed in the same shape as a normal failing run, so the workflow's issue step (which copies
+// everything from the ATTENTION line down) carries the reason.
+function reportFrozen(reason, during) {
+  console.log(JSON.stringify({ url: URL_, checkedAt: new Date().toISOString(),
+    elapsedMs: Date.now() - startedAt, frozen: reason, during }, null, 1));
+  console.log(`\nATTENTION — 1 site problem(s):\n  ${reason}. Found when ${during}.`);
+  cleanup();
+  process.exit(1);
+}
 
 function launch() {
   // Port 0 lets Chrome pick a free one and write it to DevToolsActivePort. The old scheme
@@ -252,6 +295,7 @@ try {
   launch();
   const port = await resolvePort();
   cdp = await attach(port);
+  cdpPort = port;
 } catch (e) {
   console.error("health-check: could not start or attach to Chrome —", e.message);
   process.exit(2);
@@ -262,7 +306,12 @@ try {
 // failure issue whose body was just "see logs" (reproduced 2026-11-16). Calls that are meant
 // to fail softly still .catch() locally; only an error nothing handled reaches these.
 for (const ev of ["uncaughtException", "unhandledRejection"])
-  process.on(ev, e => {
+  process.on(ev, async e => {
+    // A CDP call that timed out because the page froze is the site's failure, not the checker's.
+    if (pageCrashed || /CDP timeout/.test(e?.message || "")) {
+      const frozen = await pageFrozen().catch(() => null);
+      if (frozen) reportFrozen(frozen, `a DevTools call failed (${e?.message || e})`);
+    }
     console.error(`health-check: checker crashed (${ev}) — treating as CHECK FAILURE:`, e?.stack || e);
     cleanup();
     process.exit(2);
@@ -272,6 +321,9 @@ await cdp.send("Page.enable");
 await cdp.send("Runtime.enable");
 await cdp.send("Network.enable");
 await cdp.send("Log.enable");
+// For Inspector.targetCrashed: a renderer that dies mid-run otherwise looks like CDP timeouts.
+await cdp.send("Inspector.enable").catch(() => {});
+cdp.on(m => { if (m.method === "Inspector.targetCrashed") pageCrashed = true; });
 await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
 
 const consoleErrors = [], exceptions = [], netFailures = [];
@@ -301,7 +353,16 @@ cdp.on(m => {
 });
 
 const evaluate = async expr => {
-  const r = await cdp.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true });
+  const r = await cdp.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true })
+    .catch(async e => {
+      // Most probes .catch() their own failures and carry on, so a frozen page has to be
+      // recognised here, at the first timeout, or the run just times out probe after probe.
+      if (pageCrashed || /CDP timeout/.test(e.message)) {
+        const frozen = await pageFrozen().catch(() => null);
+        if (frozen) reportFrozen(frozen, "a probe of the page timed out");
+      }
+      throw e;
+    });
   if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || "eval failed");
   return r.result.value;
 };
@@ -450,6 +511,12 @@ const data = interactive ? await evaluate(`({
   rezoneFetched: typeof REZONE_FETCHED!=="undefined" ? REZONE_FETCHED : null,
   drFetched: typeof DR_FETCHED!=="undefined" ? DR_FETCHED : null,
   drProposals: typeof DR_INDEX!=="undefined" ? Object.keys(DR_INDEX).length : null,
+  // Market data has no date constant of its own; the refresh stamps its comment line instead.
+  // (Backslashes doubled: this is inside a template literal, which would eat single ones.)
+  marketFetched: ([...document.scripts].map(s => s.text).join(" ")
+    .match(/Market data \\(Zillow ZORI\\/ZHVI \\+ FRED, pre-fetched (\\d{4}-\\d{2}-\\d{2})\\)/) || [])[1] || null,
+  marketThrough: typeof MARKET_DATA!=="undefined" && MARKET_DATA?.months?.length
+    ? MARKET_DATA.months[MARKET_DATA.months.length - 1] : null,
   // The endpoints the deployed page actually reads, for the freshness probes below.
   endpoints: {
     seattle:  typeof API!=="undefined" ? API : null,
@@ -612,13 +679,19 @@ if (data) {
   // Embedded-data staleness. Absent or unparseable dates are a problem in their own right:
   // the constants are written by the refresh workflow, so a missing one means the bake step
   // changed shape or stopped running.
-  for (const [k, label] of [["rezoneFetched", "rezone index"], ["drFetched", "design proposal index"]]) {
+  // Market data joined this list 2026-12: it was the one baked constant nothing dated, so a
+  // market refresh that failed every week would have left the charts frozen while this said
+  // CLEAN. Since the weekly refresh now ships the scripts that worked when one fails, each
+  // date can go stale on its own, so the message names the script rather than the workflow.
+  for (const [k, label, script] of [["rezoneFetched", "rezone index", "refresh-rezone-index.sh"],
+                                    ["drFetched", "design proposal index", "refresh-dr-index.sh"],
+                                    ["marketFetched", "market data", "refresh-market-data.sh"]]) {
     const raw = data[k];
     const t = raw ? Date.parse(raw) : NaN;
     if (!Number.isFinite(t)) { problems.push(`${label}: no usable ${k} on the page (got ${JSON.stringify(raw)})`); continue; }
     const days = Math.floor((Date.now() - t) / 86400000);
     if (days > MAX_DATA_AGE_DAYS)
-      problems.push(`${label} is ${days} days old (${raw}) — the weekly refresh workflow has probably stopped running`);
+      problems.push(`${label} is ${days} days old (${raw}) — ${script} has not succeeded in the weekly refresh, or the workflow has stopped running`);
   }
   // 1,163 on 2026-11-19 (1,093 before -EG records were linked). The refresh refuses to bake fewer than 400, so a low count here means
   // the page lost the index (a bad merge, or the unpacker broke), not that Seattle has fewer.
@@ -762,6 +835,19 @@ for (const [k, why] of Object.entries(upstream)) {
   for (let i = problems.length - 1; i >= 0; i--)
     if (own.some(o => problems[i].startsWith(o)))
       upstreamProblems.unshift(`${problems.splice(i, 1)[0]} — confirmed upstream: ${why}`);
+}
+
+// Market data that refreshed on time but whose newest month is old means Zillow (or FRED)
+// stopped publishing a series the page needs — upstream, not the site. Zillow publishes a
+// month about the middle of the next, so the newest month normally trails today by 1-2 months;
+// a refresh just before publication day can make it 3. More than that is not a delay.
+if (data?.marketThrough && Number.isFinite(Date.parse(data.marketFetched || ""))
+    && (Date.now() - Date.parse(data.marketFetched)) / 86400000 <= MAX_DATA_AGE_DAYS) {
+  const [my, mm] = String(data.marketThrough).split("-").map(Number);
+  const [ty, tm] = seattleToday.split("-").map(Number);
+  const behind = (ty * 12 + tm) - (my * 12 + mm);
+  if (Number.isFinite(behind) && behind > MAX_MARKET_MONTHS_BEHIND)
+    upstreamProblems.push(`market data (Zillow/FRED) is stale: newest month ${data.marketThrough}, ${behind} months behind (limit ${MAX_MARKET_MONTHS_BEHIND}) — a series the page needs has stopped publishing`);
 }
 
 // A source can also go stale while still answering: Bellevue's layer froze on 2026-09-16 with

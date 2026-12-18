@@ -2500,6 +2500,14 @@ function seattleDay(d = new Date()) {
 function seattleTodayMs() {
   return Date.parse(seattleDay() + "T00:00:00Z");
 }
+// Seattle's calendar day as a LOCAL-midnight Date, so getFullYear/getMonth/getDate read the
+// Seattle day whatever zone the browser is in. For day-based windows only (analytics YTD and
+// monthly ranges), never as an instant: a reader in New York at 10pm Pacific used to get
+// tomorrow's YTD window, and on New Year's Eve evening a whole new year of empty charts.
+function seattleToday() {
+  const [y, m, d] = seattleDay().split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
 
 // ── Street activity (SDOT Street Use permits) ──────────────────────────────────
 // Address -> { text, endMs } for the currently-active right-of-way permit with the
@@ -5776,7 +5784,7 @@ function mergeBuilders(rows) {
 }
 
 async function fetchSeattleAnalytics(largeOnly) {
-  const now       = new Date();
+  const now       = seattleToday();
   const y         = now.getFullYear();
   const today     = isoDate(now);
   const priorD    = new Date(now); priorD.setFullYear(y - 1);
@@ -5997,7 +6005,7 @@ async function fetchSeattleAnalytics(largeOnly) {
 }
 
 async function fetchBellevueAnalytics(largeOnly) {
-  const now       = new Date();
+  const now       = seattleToday();
   const y         = now.getFullYear();
   const today     = isoDate(now);
   const priorD    = new Date(now); priorD.setFullYear(y - 1);
@@ -6112,7 +6120,7 @@ function makeChart(id, type, labels, data, opts = {}) {
   const { color = "#6c8ef5", money = false, fill = false, legend = false, datasets, fmt, zero = true,
           stacked = false, horizontal = false, max, y1 = null } = opts;
   const tickFmt = fmt || (money ? fmtValue : null);
-  const partial = !horizontal && String(labels[labels.length - 1]) === String(new Date().getFullYear());
+  const partial = !horizontal && String(labels[labels.length - 1]) === String(seattleToday().getFullYear());
   const ds = datasets
     ? datasets.map(d => styleDataset(d.type || type, d, partial))
     : [styleDataset(type, { data, color, fill }, partial)];
@@ -6163,7 +6171,7 @@ function renderAnalytics(d) {
   // Early January has nothing to compare: both cities' feeds run a few days behind and Jan 1
   // is a holiday, so the cards read "0, −100.0% vs 9" and warned that valuations were missing.
   // For the first two weeks, or until this year has a filing, say so instead of a percentage.
-  const now = new Date();
+  const now = seattleToday();
   const tooEarly = (now.getMonth() === 0 && now.getDate() <= 14) || !d.ytd.permits;
   const vsNote = txt => tooEarly ? "too early in the year to compare with last year" : `vs ${txt} same period last year`;
   const cards = [
