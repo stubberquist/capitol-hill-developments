@@ -22,19 +22,44 @@ trap 'rm -rf "$TMP"' EXIT
 CURL_TIMEOUTS="--connect-timeout 15 --max-time 120"
 CURL_TIMEOUTS_BIG="--connect-timeout 15 --max-time 600"
 
+# Retries, added 2026-12-23. The 2026-12-20 refresh lost the whole market data step to one
+# FRED request: Zillow and the mortgage series came down fine, then the population fetch
+# (STWPOP) got an HTTP error back and curl exited 22. FRED had been slowing for a week first
+# (each FRED request took ~0.2 s on 12-07, 8-10 s on 12-14 and 12-20). --retry-all-errors
+# retries an HTTP error or a dropped connection as well as a timeout. --retry-max-time keeps a
+# source that stays down from eating the job's 30-minute limit (it stops starting new tries
+# after 3 minutes; ZHVI's single 600 s transfer is already past that, so it gets no retry).
+# -S prints curl's own error line (with the HTTP status) on failure; plain -s hid it, which
+# is why the 12-20 log only said "exit 22".
+CURL_RETRY="--retry 3 --retry-delay 15 --retry-max-time 180 --retry-all-errors"
+# A plain, honest client name, so a server that throttles anonymous scripts sees what this is.
+CURL_UA="capitol-hill-developments-refresh/1.0 (+https://github.com/stubberquist/capitol-hill-developments)"
+
+fetch() {  # fetch URL [extra curl options...] -> stdout
+  local url="$1"; shift
+  curl -sSf -A "$CURL_UA" $CURL_RETRY "$@" "$url"
+}
+
 ZORI_URL="https://files.zillowstatic.com/research/public_csvs/zori/City_zori_uc_sfrcondomfr_sm_month.csv"
 ZHVI_URL="https://files.zillowstatic.com/research/public_csvs/zhvi/City_zhvi_uc_sfrcondo_tier_0.33_0.67_sm_sa_month.csv"
 MORTGAGE_URL="https://fred.stlouisfed.org/graph/fredgraph.csv?id=MORTGAGE30US"
 POP_URL="https://fred.stlouisfed.org/graph/fredgraph.csv?id=STWPOP"
 
 echo "Fetching Zillow ZORI (rent index)..."
-curl -sf $CURL_TIMEOUTS "$ZORI_URL" | grep -E '^RegionID|"?(Seattle|Bellevue)"?,city,WA' > "$TMP/zori.csv"
+fetch "$ZORI_URL" $CURL_TIMEOUTS | grep -E '^RegionID|"?(Seattle|Bellevue)"?,city,WA' > "$TMP/zori.csv"
 echo "Fetching Zillow ZHVI (home values, ~90MB streamed)..."
-curl -sf $CURL_TIMEOUTS_BIG "$ZHVI_URL" | grep -E '^RegionID|"?(Seattle|Bellevue)"?,city,WA' > "$TMP/zhvi.csv"
+fetch "$ZHVI_URL" $CURL_TIMEOUTS_BIG | grep -E '^RegionID|"?(Seattle|Bellevue)"?,city,WA' > "$TMP/zhvi.csv"
 echo "Fetching FRED 30-yr mortgage rate..."
-curl -sf $CURL_TIMEOUTS "$MORTGAGE_URL" > "$TMP/mortgage.csv"
+fetch "$MORTGAGE_URL" $CURL_TIMEOUTS > "$TMP/mortgage.csv"
+# Metro population is an annual series that changes once a year, so it is the one source
+# that may fail without costing the week: on failure the population already embedded in
+# index.html is kept, and the rent, home value and mortgage series still update. An empty
+# file tells the Python step to carry it forward.
 echo "Fetching FRED metro population (STWPOP)..."
-curl -sf $CURL_TIMEOUTS "$POP_URL" > "$TMP/pop.csv"
+if ! fetch "$POP_URL" $CURL_TIMEOUTS > "$TMP/pop.csv"; then
+  echo "::warning::FRED population (STWPOP) fetch failed after retries; keeping the population already embedded"
+  : > "$TMP/pop.csv"
+fi
 
 DATE=$(date +%Y-%m-%d)
 
@@ -85,12 +110,25 @@ if missing:
     sys.exit(f"ERROR: mortgage series missing months {missing[:5]} — refusing to embed")
 mortgage = [round(sum(by_month[m]) / len(by_month[m]), 2) for m in months]
 
-# Metro population: annual, thousands -> persons
-pop_rows = load_fred(pop_path)
-if len(pop_rows) < 12:
-    sys.exit(f"ERROR: only {len(pop_rows)} population rows — refusing to embed")
-pop_rows = pop_rows[-12:]  # 12 years -> 11 growth bars, chart keeps the last 10
-pop = {"years": [int(d[:4]) for d, _ in pop_rows], "value": [round(v * 1000) for _, v in pop_rows]}
+with open(html_path) as f:
+    html = f.read()
+
+# Metro population: annual, thousands -> persons. An empty file means the fetch failed after
+# retries (see the shell above): carry the embedded population forward rather than lose the week.
+import os
+if os.path.getsize(pop_path) == 0:
+    m = re.search(r'^const MARKET_DATA = (\{.*\});$', html, re.M)
+    prev = json.loads(m.group(1)) if m else {}
+    pop = prev.get("pop")
+    if not pop or len(pop.get("years", [])) < 12:
+        sys.exit("ERROR: population fetch failed and index.html has no usable population to keep")
+    print(f"Population: fetch failed, kept the embedded series (through {pop['years'][-1]})")
+else:
+    pop_rows = load_fred(pop_path)
+    if len(pop_rows) < 12:
+        sys.exit(f"ERROR: only {len(pop_rows)} population rows — refusing to embed")
+    pop_rows = pop_rows[-12:]  # 12 years -> 11 growth bars, chart keeps the last 10
+    pop = {"years": [int(d[:4]) for d, _ in pop_rows], "value": [round(v * 1000) for _, v in pop_rows]}
 
 data = {
     "months": months,
@@ -104,9 +142,6 @@ data = {
 # the script tag when the data is embedded in HTML.
 new_const = "const MARKET_DATA = " + json.dumps(data, separators=(",", ":")).replace("<", "\\u003c") + ";"
 new_comment = f"// ── Market data (Zillow ZORI/ZHVI + FRED, pre-fetched {date}) ──"
-
-with open(html_path) as f:
-    html = f.read()
 
 html, n = re.subn(
     # `.*` rather than `[^;]+`: the constant is emitted as one line, so `.*` spans it
