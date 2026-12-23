@@ -1,0 +1,38 @@
+# Runs refresh-market-data.sh against the real Zillow and FRED sources when the script (or this
+# file) changes on a branch, without committing anything. Added 2026-12-23 after the 12-20
+# weekly refresh lost its market data step: the script can only really be tested from a
+# GitHub runner, and the weekly refresh is the wrong place to find out a change is broken.
+name: Check market data script
+
+on:
+  push:
+    branches-ignore: [main]
+    paths: [refresh-market-data.sh, .github/workflows/check-market-data.yml]
+  pull_request:
+    paths: [refresh-market-data.sh, .github/workflows/check-market-data.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Run the market data refresh (no commit)
+        run: bash refresh-market-data.sh
+      - name: Show what it would embed
+        run: |
+          python3 - <<'PY'
+          import re, json
+          h = open("index.html").read()
+          print(re.search(r"// ── Market data.*", h).group(0))
+          d = json.loads(re.search(r"^const MARKET_DATA = (\{.*\});$", h, re.M).group(1))
+          print("months:", d["months"][0], "to", d["months"][-1], f"({len(d['months'])})")
+          for c in ("seattle", "bellevue"):
+              print(c, "rent", d["rent"][c][-3:], "home", d["home"][c][-3:])
+          print("mortgage", d["mortgage"][-3:])
+          print("population through", d["pop"]["years"][-1], d["pop"]["value"][-1])
+          PY
+          git diff --stat
