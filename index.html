@@ -797,6 +797,25 @@
       margin: -6px 0 12px;
       cursor: help;
     }
+    .review-compare { font-size: 11px; color: var(--muted); margin: -8px 0 12px; cursor: help; }
+    .review-compare b { color: var(--text); font-weight: 600; }
+    .review-compare .rc-slow { color: var(--orange); }
+    .review-compare .rc-fast { color: var(--green); }
+    /* Street closures starting soon, above the cards when a neighborhood is picked. */
+    .soon-box {
+      grid-column: 1 / -1; font-size: 12px; color: var(--muted); margin-bottom: 12px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 8px 12px;
+    }
+    .soon-box summary { cursor: pointer; color: var(--text); }
+    .soon-box summary b { color: var(--yellow); }
+    .soon-list { list-style: none; margin: 8px 0 2px; padding: 0; display: grid; gap: 6px; }
+    .soon-list li { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+    .soon-when { color: var(--yellow); font-weight: 600; min-width: 74px; }
+    .soon-addr { color: var(--text); }
+    .soon-open { background: none; border: none; color: var(--accent); cursor: pointer; font-size: 12px; padding: 0; }
+    .shared-banner b { color: var(--accent); }
+    .shared-banner button { margin-left: 8px; font-size: 12px; padding: 3px 10px; }
     .lu-status {
       flex-basis: 100%;   /* its own row inside the card's tag strip */
       font-size: 11px;
@@ -1633,6 +1652,7 @@
       <option value="value_desc">Highest Value</option>
       <option value="date_asc">Oldest First</option>
       <option value="address">Address A–Z</option>
+      <option value="occupied_desc">Recently Occupied</option>
     </select>
   </div>
 
@@ -1647,6 +1667,7 @@
       <label class="ms-option" title="Projects with active or upcoming street closures"><input type="checkbox" value="street"> ⚠ Street work</label>
       <label class="ms-option" title="Issued permits that have lapsed or sat 5+ years unfinished, or reviews with no activity in 2+ years"><input type="checkbox" value="stalled"> ◷ Stalled</label>
       <label class="ms-option" title="Sent back for corrections and left in the applicant's court for over a year"><input type="checkbox" value="dormant"> ⏸ Dormant</label>
+      <label class="ms-option" title="The project's land-use (Master Use Permit) review is waiting on the applicant: SDCI has asked for corrections or more information"><input type="checkbox" value="sentback"> ↩ Land use sent back</label>
       <label class="ms-option" title="Filed, issued, or changed status since your last visit"><input type="checkbox" value="changed"> ◆ Changed since last visit</label>
       <label class="ms-option" title="Issued over a year ago, and no trade or electrical permit filed at the site in the last 12 months — issued on paper, with none of the paperwork construction generates"><input type="checkbox" value="quiet"> ◌ Issued, no trade permits</label>
       <label class="ms-option" title="A design review proposal packet (renderings) is on file in Seattle's permit records — checked weekly"><input type="checkbox" value="proposal"> ▣ Has design proposal</label>
@@ -1671,6 +1692,7 @@
       <button type="button" id="btn-more" title="More actions" aria-haspopup="true" aria-expanded="false">⋯</button>
       <div class="menu-panel" hidden>
         <button type="button" id="btn-copylink">⧉ Copy link to this view</button>
+        <button type="button" id="btn-sharewatch" title="A link that opens your starred projects on any device, where they can be added to that browser's watchlist">★ Copy watchlist link</button>
         <button type="button" id="btn-export">⭳ Export CSV</button>
         <button type="button" id="btn-theme">◐ Switch theme</button>
       </div>
@@ -1995,6 +2017,7 @@ let dormantOnly    = false;
 let changedOnly    = false;
 let quietOnly      = false;
 let proposalOnly   = false;
+let sentBackOnly   = false;
 let groupBySite    = false;   // Phase G: one card per site (address or SDCI development id) instead of one per permit
 const watchlist = new Set([loadJSON("chd-watchlist", [])].flat().filter(x => typeof x === "string"));
 const lastVisit = (() => { try { return localStorage.getItem("chd-last-visit"); } catch { return null; } })();
@@ -2048,6 +2071,43 @@ function toggleWatch(pn) {
   applyFilters({ preserveView: true });
 }
 
+// ── Shared watchlist links ───────────────────────────────────────────────────
+// The watchlist lives in one browser's localStorage, so it couldn't follow you to a phone or
+// be sent to anyone. "Copy watchlist link" puts the starred permit numbers in ?watch=; opening
+// that link shows just those projects (by site, the same way starring works) with a button to
+// add them to that browser's own list. Nothing is added until it's pressed: a link someone
+// sends you shouldn't quietly rewrite your watchlist.
+let sharedWatch = null;   // Set of permit numbers while a shared list is being viewed
+let sharedSiteMemo = { arr: null, src: null, set: null };
+function parseSharedWatch(v) {
+  const pns = String(v || "").split(",").map(x => x.trim()).filter(x => /^[A-Za-z0-9-]{3,40}$/.test(x)).slice(0, 1000);
+  return pns.length ? new Set(pns) : null;
+}
+function isShared(p) {
+  if (!sharedWatch) return true;
+  if (sharedSiteMemo.arr !== allPermits || sharedSiteMemo.src !== sharedWatch)
+    sharedSiteMemo = { arr: allPermits, src: sharedWatch,
+      set: new Set(allPermits.filter(x => sharedWatch.has(x.permitnum)).map(siteKeyOf)) };
+  return sharedWatch.has(p.permitnum) || sharedSiteMemo.set.has(siteKeyOf(p));
+}
+function sharedBannerHTML() {
+  if (!sharedWatch) return "";
+  const found = allPermits.filter(p => sharedWatch.has(p.permitnum)).length;
+  const missing = sharedWatch.size - found;
+  const city = currentCity === "bellevue" ? "Bellevue" : "Seattle";
+  return `<div class="visit-banner shared-banner">Shared watchlist: <b>${found.toLocaleString()}</b> starred project${found === 1 ? "" : "s"} from a link${missing ? ` · ${missing.toLocaleString()} more ${missing === 1 ? "isn't" : "aren't"} in ${city}'s list (another city, or no longer listed)` : ""}.`
+    + `<button type="button" class="btn secondary shared-add">Add to my watchlist</button><button type="button" class="btn secondary shared-close">Show everything</button></div>`;
+}
+function adoptSharedWatch() {
+  for (const pn of sharedWatch || []) watchlist.add(pn);
+  saveJSON("chd-watchlist", [...watchlist]);
+  sharedWatch = null;
+  rebuildWatchedSites();
+  watchedOnly = true;   // land on your own list, now including them
+  syncFlagUI();
+  applyFilters();
+}
+
 // The five quick filters live in one dropdown now, but each stays its own boolean rather
 // than becoming an array: the URL keys they produce (?watched=1&stalled=1 …) are already out
 // in links people have shared, and those have to keep resolving to the same view.
@@ -2059,6 +2119,7 @@ const FLAGS = [
   ["changed", () => changedOnly,    v => { changedOnly    = v; }],
   ["quiet",   () => quietOnly,      v => { quietOnly      = v; }],
   ["proposal",() => proposalOnly,   v => { proposalOnly   = v; }],
+  ["sentback",() => sentBackOnly,   v => { sentBackOnly   = v; }],
 ];
 
 // Push the booleans back into the dropdown. Needed whenever something outside the dropdown
@@ -2086,12 +2147,15 @@ function toggleChangedFilter() { setFlag("changed", !changedOnly); }
 function syncCityOnlyButtons() {
   const supported = currentCity !== "bellevue";
   const panel = document.querySelector("#ms-flags .ms-panel");
-  for (const key of ["street", "stalled", "dormant", "quiet", "proposal"]) {
+  for (const key of ["street", "stalled", "dormant", "quiet", "proposal", "sentback"]) {
     const f = FLAGS.find(([k]) => k === key);
     if (!supported && f[1]()) f[2](false);
     const opt = panel?.querySelector(`input[value="${key}"]`)?.closest(".ms-option");
     if (opt) opt.hidden = !supported;
   }
+  const sortSel = document.getElementById("sort-by");
+  const occ = sortSel?.querySelector('option[value="occupied_desc"]');
+  if (occ) { occ.hidden = occ.disabled = !supported; if (!supported && sortSel.value === "occupied_desc") sortSel.value = "date_desc"; }
   syncFlagUI();
   syncFiltersToggle();
 }
@@ -2581,6 +2645,16 @@ function mupUrlFor(p) {
   return id ? `https://services.seattle.gov/portal/customize/LinkToRecord.aspx?altId=${encodeURIComponent(id)}` : null;
 }
 
+// The two "city sent it back" land-use states: corrections required, or additional information
+// requested. Either way the review is waiting on the applicant, not on SDCI. Drives the stuck
+// colour below and the "Land use sent back" flag.
+const LU_SENT_BACK_RE = /additional info|correction/i;
+function isLuSentBack(p) {
+  if (p._city === "bellevue") return false;
+  const lu = luFor(p);
+  return !!lu && LU_SENT_BACK_RE.test(lu.status || "");
+}
+
 // One compact line: land-use status, when it was applied for, when SDCI decided. The
 // land-use application predates the building permit by a median of 163 days (91% of
 // cases), so "applied" here is closer to the project's real start than anything on the
@@ -2591,7 +2665,7 @@ function luStatusHTML(p) {
   const bits = [esc(lu.status)];
   if (lu.applied) bits.push(`applied ${esc(fmtDate(lu.applied))}`);
   if (lu.decided) bits.push(`decided ${esc(fmtDate(lu.decided))}`);
-  const stuck = /additional info|correction/i.test(lu.status);
+  const stuck = LU_SENT_BACK_RE.test(lu.status);
   const tip = lu.description ? esc(lu.description.slice(0, 300)) : "Land-use (Master Use Permit) record from SDCI";
   return `<div class="lu-status${stuck ? " lu-stuck" : ""}" title="${tip}">Land use · ${bits.join(" · ")}</div>`;
 }
@@ -2844,7 +2918,7 @@ function setSource(key, state, reason = "") {
 }
 function flagWaitsOn(key) {
   return (key === "street" && streetWorkOnly) || (key === "activity" && quietOnly)
-      || (key === "cofo" && (quietOnly || stalledOnly));
+      || (key === "cofo" && (quietOnly || stalledOnly || occupiedSort())) || (key === "landuse" && sentBackOnly);
 }
 let sourceRepaintQueued = false;
 let filterRuns = 0;   // bumped by applyFilters
@@ -2937,7 +3011,7 @@ function checkBellevueGaps() {
 // Which sources each flag depends on. "quiet" needs certificates as well as trade permits:
 // a certificate is what moves a finished building off "issued", so without them 18 occupied
 // buildings (1600 9th Ave, 920 Olive Way…) were listed as issued-but-quiet with no warning.
-const SOURCE_FLAGS = { street: ["street"], quiet: ["activity", "cofo"], stalled: ["cofo"] };
+const SOURCE_FLAGS = { street: ["street"], quiet: ["activity", "cofo"], stalled: ["cofo"], sentback: ["landuse"] };
 function syncSourceUI() {
   for (const [flag, srcs] of Object.entries(SOURCE_FLAGS)) {
     const opt = document.querySelector(`#ms-flags input[value="${flag}"]`)?.closest(".ms-option");
@@ -2980,6 +3054,10 @@ function sourceGridNoteHTML() {
     notes.push("Certificate-of-occupancy data is unavailable right now, so finished buildings can't be ruled out and no project is being judged quiet.");
   if (stalledOnly && sourceDown("cofo"))
     notes.push("Certificate-of-occupancy data is unavailable right now, so some finished, occupied buildings may appear as stalled.");
+  if (sentBackOnly && sourceDown("landuse"))
+    notes.push("Land-use permit status is unavailable right now, so the Land use sent back filter can't match anything.");
+  if (occupiedSort() && sourceDown("cofo"))
+    notes.push("Certificate-of-occupancy data is unavailable right now, so Recently Occupied can't put anything in order.");
   if (stalledOnly && expiryMissing())
     notes.push("SDCI isn't publishing permit expiry dates right now, so lapsed permits can't be flagged — this list shows only permits issued 5+ years ago and reviews idle 2+ years.");
   if (notes.length) return `<div class="source-note">${notes.map(esc).join(" ")}</div>`;
@@ -2988,7 +3066,8 @@ function sourceGridNoteHTML() {
   const waiting = [];
   if (streetWorkOnly && SOURCE_STATE.street === "loading") waiting.push("street-closure");
   if (quietOnly && SOURCE_STATE.activity === "loading") waiting.push("trade-permit");
-  if ((quietOnly || stalledOnly) && SOURCE_STATE.cofo === "loading") waiting.push("certificate-of-occupancy");
+  if ((quietOnly || stalledOnly || occupiedSort()) && SOURCE_STATE.cofo === "loading") waiting.push("certificate-of-occupancy");
+  if (sentBackOnly && SOURCE_STATE.landuse === "loading") waiting.push("land-use");
   return waiting.length
     ? `<div class="source-note source-loading">Still loading the City's ${esc(waiting.join(" and "))} data — this list fills in when it arrives.</div>`
     : "";
@@ -3148,7 +3227,8 @@ function startBackgroundJoins() {
       const got = Object.keys(idx).length;
       if (mups.length >= 50 && got === 0) setSource("landuse", "unavailable", `0 of ${mups.length} records resolved`);
       else setSource("landuse", "ok");
-      settle(false);
+      // Decoration only, unless the Land use sent back filter is on: then pins change too.
+      settle(sentBackOnly);
     })
     .catch(e => { if (gen === dataGeneration) setSource("landuse", "unavailable", e.message); });
 
@@ -3291,10 +3371,13 @@ function fmtStreetBegins(startMs) {
 async function fetchStreetActivity() {
   STREET_ACTIVITY = {};
   STREET_UPCOMING = {};
+  STREET_SOON = new Map();
+  streetSoonGen++; streetSoonState = "idle";
   const today = new Date();
   const todayStr = seattleDay(today);
   const horizon = new Date(today.getTime() + STREET_UPCOMING_WINDOW_DAYS * 86400000);
   const horizonStr = seattleDay(horizon);
+  const soonStr = seattleDay(new Date(today.getTime() + STREET_SOON_DAYS * 86400000));
 
   // Window covers both currently-active permits and ones scheduled to start within
   // the upcoming horizon — bucketed client-side by comparing USE_START_DATE to now.
@@ -3304,7 +3387,7 @@ async function fetchStreetActivity() {
     const features = await arcFetchAll({
       where,
       outFields: [
-        "ADDRESS", "USE_TYPE",
+        "PERMIT_NUMBER", "ADDRESS", "USE_TYPE",
         ...STREET_USE_FACILITIES.map(f => f[0]),
         "USE_START_DATE", "USE_END_DATE",
       ].join(","),
@@ -3318,6 +3401,20 @@ async function fetchStreetActivity() {
       if (!key) continue;
       const impact = describeStreetImpact(a);
       if (!impact) continue;
+      // Every closure starting within STREET_SOON_DAYS, tracked project or not, for the
+      // neighborhood list above the cards. One entry per SDOT permit: its earliest start,
+      // latest end and each distinct impact.
+      const startDay = streetDayOf(impact.startMs);
+      if (a.PERMIT_NUMBER && startDay >= todayStr && startDay <= soonStr) {
+        const e = STREET_SOON.get(a.PERMIT_NUMBER);
+        if (!e) STREET_SOON.set(a.PERMIT_NUMBER, { pn: a.PERMIT_NUMBER, addr: String(a.ADDRESS || "").trim(), key,
+          startMs: impact.startMs, endMs: impact.endMs, texts: new Set([impact.text]) });
+        else {
+          if (impact.startMs < e.startMs) e.startMs = impact.startMs;
+          if (impact.endMs > e.endMs) e.endMs = impact.endMs;
+          e.texts.add(impact.text);
+        }
+      }
       // Compare calendar days, not instants. startMs is UTC midnight of the start day while
       // nowMs is a raw clock reading, so a plain `<=` flipped tomorrow's closures to "active"
       // from 17:00 Pacific onwards — the map showed an in-force orange closure for work that
@@ -3347,6 +3444,89 @@ async function fetchStreetActivity() {
   }
 }
 const STREET_MIN_FEATURES = 20;
+
+// ── Street closures starting soon, by neighborhood ───────────────────────────
+// The card badges only reach closures whose address matches a tracked project, about a
+// quarter of them. This list is every SDOT construction closure starting in the next
+// STREET_SOON_DAYS inside the selected neighborhood, matched or not: what's about to close
+// near you, not only near the big projects. The impacts feed carries no location, so each
+// permit's point comes from SDOT's point layer, asked for only once a neighborhood is picked
+// (a few dozen permits citywide, one request) and cached for the session. If that lookup
+// fails, closures at the address of a tracked project in the neighborhood still show.
+const STREET_SOON_DAYS = 14;
+let STREET_SOON = new Map();       // SDOT permit number → { pn, addr, key, startMs, endMs, texts }
+const STREET_SOON_PTS = new Map(); // SDOT permit number → [lat, lon]; absent if the layer had none
+let streetSoonState = "idle";      // "idle" | "loading" | "ok" | "failed"
+let streetSoonGen = 0;
+let streetSoonOpen = loadJSON("chd-soon-open", false) === true;
+const streetDowFmt = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" });
+
+// SDOT permit number → [lat, lon] from the point layer. Shared with dropMisplacedSegments.
+async function fetchStreetPoints(nums) {
+  const points = new Map();
+  for (let i = 0; i < nums.length; i += 300) {
+    const list = nums.slice(i, i + 300).map(n => `'${String(n).replace(/'/g, "''")}'`).join(",");
+    const res = await bgFetch(STREET_USE_POINT_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        where: `PERMIT_NUMBER IN (${list})`, outFields: "PERMIT_NUMBER",
+        returnGeometry: "true", outSR: "4326", resultRecordCount: "2000", f: "json",
+      }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (data.error) throw new Error(data.error.message || "point query failed");
+    for (const f of data.features || []) {
+      if (f.geometry?.x != null) points.set(f.attributes.PERMIT_NUMBER, [f.geometry.y, f.geometry.x]);
+    }
+  }
+  return points;
+}
+
+function locateStreetSoon() {
+  if (streetSoonState === "loading") return;
+  const need = [...STREET_SOON.keys()].filter(pn => !STREET_SOON_PTS.has(pn));
+  if (!need.length) { streetSoonState = "ok"; return; }
+  streetSoonState = "loading";
+  const gen = streetSoonGen;
+  fetchStreetPoints(need)
+    .then(pts => { for (const [pn, ll] of pts) STREET_SOON_PTS.set(pn, ll); return "ok"; })
+    .catch(e => { console.warn("Street closure locations unavailable:", e.message); return "failed"; })
+    .then(state => {
+      if (gen !== streetSoonGen) return;   // the closures were reloaded meanwhile; that load asks again
+      streetSoonState = state;
+      if (allPermits?.length) applyFilters({ preserveView: true });
+    });
+}
+
+function streetSoonHTML() {
+  const nbF = document.getElementById("filter-neighborhood").value;
+  const nb = currentCity !== "bellevue" && nbF ? NEIGHBORHOODS[nbF] : null;
+  if (!nb || SOURCE_STATE.street !== "ok") return "";
+  if (streetSoonState === "idle") locateStreetSoon();
+  if (streetSoonState === "loading") return "";
+  // Tracked projects in this neighborhood by address: the fallback location, and a way in
+  // to the project's details when a closure is at one.
+  const atAddr = new Map();
+  for (const p of allPermits) if (neighborhoodMatch(p, nbF)) { const k = normalizeAddr(p); if (k && !atAddr.has(k)) atAddr.set(k, p.permitnum); }
+  const rows = [...STREET_SOON.values()].filter(e => {
+    const ll = STREET_SOON_PTS.get(e.pn);
+    return ll ? pointInNeighborhood(ll[0], ll[1], nb) : atAddr.has(e.key);
+  }).sort((a, b) => a.startMs - b.startMs);
+  const span = `the next ${STREET_SOON_DAYS} days`;
+  if (!rows.length) return `<div class="soon-box">No street closures are set to start in ${esc(nbF)} in ${span}.</div>`;
+  const items = rows.map(e => {
+    const day = streetDayOf(e.startMs) === seattleDay() ? "Today" : streetDowFmt.format(e.startMs);
+    const pn = atAddr.get(e.key);
+    return `<li><span class="soon-when">${esc(day)}</span><span class="soon-addr">${esc(e.addr || "Address not given")}</span>`
+      + `<span>${esc([...e.texts].join(", "))} · ${esc(fmtStreetEnds(e.endMs))}</span>`
+      + (pn ? `<button type="button" class="soon-open card-details" data-pn="${esc(pn)}">Project →</button>` : "") + `</li>`;
+  }).join("");
+  const note = streetSoonState === "failed" ? `<div>Only closures at tracked projects are shown: SDOT's location data didn't load.</div>` : "";
+  return `<details class="soon-box" id="soon-box"${streetSoonOpen ? " open" : ""}><summary><b>${rows.length}</b> street closure${rows.length === 1 ? "" : "s"} starting in ${esc(nbF)} in ${span}</summary>`
+    + `<ul class="soon-list">${items}</ul>${note}</details>`;
+}
 
 // Lookups for a permit's street activity. SDOT covers Seattle only, so Bellevue permits
 // never match. Active always suppresses upcoming at the same address.
@@ -3402,25 +3582,9 @@ function metersBetween(aLat, aLon, bLat, bLon) {
 async function dropMisplacedSegments(features) {
   const nums = [...new Set(features.map(f => f.attributes?.PERMIT_NUMBER).filter(Boolean))];
   if (!nums.length) return features;
-  const points = new Map();
+  let points;
   try {
-    for (let i = 0; i < nums.length; i += 300) {
-      const list = nums.slice(i, i + 300).map(n => `'${String(n).replace(/'/g, "''")}'`).join(",");
-      const res = await bgFetch(STREET_USE_POINT_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          where: `PERMIT_NUMBER IN (${list})`, outFields: "PERMIT_NUMBER",
-          returnGeometry: "true", outSR: "4326", resultRecordCount: "2000", f: "json",
-        }),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      if (data.error) throw new Error(data.error.message || "point query failed");
-      for (const f of data.features || []) {
-        if (f.geometry?.x != null) points.set(f.attributes.PERMIT_NUMBER, [f.geometry.y, f.geometry.x]);
-      }
-    }
+    points = await fetchStreetPoints(nums);
   } catch (e) {
     console.warn("Street work point cross-check skipped:", e.message);
     return features;
@@ -3994,6 +4158,18 @@ function getSortedList() {
     // Array.sort is stable, so ties keep their prior order exactly as they did before.
     decorated.sort((a, b) => dir * (a.t - b.t));
     list = decorated.map(d => d.p);
+  } else if (sortF === "occupied_desc") {
+    // Newest certificate of occupancy first. A certificate with no date (120 of them) counts
+    // as occupied but sorts after the dated ones; permits with none go last. Ties fall back
+    // to newest issued or filed, so the tail reads like the default sort.
+    const decorated = list.map(p => {
+      const c = cofoFor(p);
+      const raw = p.issueddate || p.applieddate;
+      const t = raw ? Date.parse(raw) : 0;
+      return { p, k: c ? (c.date || "0") : "", t: Number.isFinite(t) ? t : 0 };
+    });
+    decorated.sort((a, b) => (a.k === b.k ? b.t - a.t : (a.k < b.k ? 1 : -1)));
+    list = decorated.map(d => d.p);
   } else if (sortF === "address") {
     list.sort((a, b) => (a.originaladdress1 || "").localeCompare(b.originaladdress1 || ""));
   } else {
@@ -4001,6 +4177,8 @@ function getSortedList() {
   }
   return list;
 }
+
+function occupiedSort() { return document.getElementById("sort-by")?.value === "occupied_desc" && currentCity !== "bellevue"; }
 
 let lastMapScope = null;
 function applyFilters({ preserveView = false, remap = false } = {}) {
@@ -4297,7 +4475,7 @@ function renderGrid(permits) {
       ? `<p>${active.length === 1 ? "1 filter is" : `${active.length} filters are`} on: ${active.map(c => esc(c.label)).join(", ")}.</p>
          <button type="button" class="empty-clear">Clear all filters</button>`
       : `<p>Try adjusting your filters.</p>`;
-    grid.innerHTML = sourceGridNoteHTML() + undatedNote + `<div class="state-msg"><div class="icon">🏙</div>
+    grid.innerHTML = sharedBannerHTML() + streetSoonHTML() + sourceGridNoteHTML() + undatedNote + `<div class="state-msg"><div class="icon">🏙</div>
       <h3>No results</h3>${fix}</div>`;
     return;
   }
@@ -4322,7 +4500,7 @@ function renderGrid(permits) {
   // Dismissible: it showed on every load, under every filter, and the footer says it too.
   const hint = !historyLoaded && !hintDismissed()
     ? `<div class="grid-hint">Choose a neighborhood to see each site's full permit history. <button type="button" class="hint-dismiss" aria-label="Dismiss this tip">✕</button></div>` : "";
-  grid.innerHTML = banner + sourceGridNoteHTML() + undatedNote + hint + shown.map(p => {
+  grid.innerHTML = sharedBannerHTML() + banner + streetSoonHTML() + sourceGridNoteHTML() + undatedNote + hint + shown.map(p => {
     const status     = getStatus(p);
     const use        = getBuildingUse(p);
     const value      = costHTML(p);
@@ -4402,6 +4580,7 @@ function renderGrid(permits) {
       rezone ? `<div class="rezone-badge" title="Proposed in the Centers and Corridors legislation transmitted to Council on 28 Jan 2026${rezone.where ? ` · ${esc(rezone.where)}` : ""}. Not yet adopted — may change before any vote.">Rezone proposed · ${rezone.from ? `${esc(rezone.from)} → ` : "→ "}${esc(rezone.to)}</div>` : "",
       lapsedMs ? `<div class="lapsed-badge" title="SDCI still lists this permit as issued, but its expiry date has passed and no completion is recorded. The authorization has lapsed unless it was renewed.">Permit lapsed · ${esc(fmtDate(p.expiresdate))}</div>` : "",
       stuckBadgesHTML(p, false),
+      occupiedSort() ? cofoStatusHTML(p) : "",
       luStatusHTML(p),
       p._siteN > 1 ? sitePillHTML(p) : "",
     ].filter(Boolean).join("");
@@ -4489,6 +4668,57 @@ function reviewStatsHTML(p) {
   return `<div class="review-stats" title="Plan-review history from SDCI. 'Applicant' days are time the permit spent waiting on the applicant to respond to corrections; 'city' days are time in SDCI's queue.">${esc(parts.join(" · "))}</div>`;
 }
 
+// What a normal review looks like for this kind of permit, so "412 days, 4 rounds" has
+// something to be read against. Peers are loaded Seattle permits of the same type (the label
+// on the card) filed in the last REVIEW_PEER_YEARS that have finished review: SDCI only fills
+// totaldaysplanreview once review completes, so unfinished ones can't be counted. That leans
+// the median a little fast for the newest filings, which is why the window is five years and
+// not one. Memoised per permit array, which is replaced on every load and never mutated.
+const REVIEW_PEER_YEARS = 5, REVIEW_PEER_MIN = 20;
+let reviewNormMemo = { arr: null, by: null };
+function medianOf(xs) {
+  const a = xs.slice().sort((x, y) => x - y), n = a.length;
+  return n % 2 ? a[(n - 1) / 2] : (a[n / 2 - 1] + a[n / 2]) / 2;
+}
+function reviewNorms() {
+  if (reviewNormMemo.arr === allPermits) return reviewNormMemo.by;
+  const from = seattleTodayMs() - REVIEW_PEER_YEARS * 365.25 * 86400000;
+  const groups = new Map();
+  for (const q of allPermits) {
+    if (q._city === "bellevue") continue;
+    const days = parseFloat(q.totaldaysplanreview), rounds = parseInt(q.numberreviewcycles, 10);
+    if (!(days > 0) || !(rounds > 0) || !(permitDateMs(q.applieddate) >= from)) continue;
+    const k = getPermitTypeLabel(q).label;
+    let g = groups.get(k);
+    if (!g) groups.set(k, g = { days: [], rounds: [] });
+    g.days.push(days); g.rounds.push(rounds);
+  }
+  const by = new Map();
+  for (const [k, g] of groups) if (g.days.length >= REVIEW_PEER_MIN)
+    by.set(k, { n: g.days.length, days: medianOf(g.days), rounds: medianOf(g.rounds) });
+  reviewNormMemo = { arr: allPermits, by };
+  return by;
+}
+function reviewCompareHTML(p) {
+  if (p._city === "bellevue") return "";
+  const type = getPermitTypeLabel(p).label;
+  const norm = reviewNorms().get(type);
+  if (!norm) return "";
+  const r1 = x => Math.round(x * 10) / 10;
+  const typical = `Typical ${esc(type)} permit: <b>${Math.round(norm.days)} days</b>, ${r1(norm.rounds)} round${r1(norm.rounds) === 1 ? "" : "s"}`;
+  const days = parseFloat(p.totaldaysplanreview), rounds = parseInt(p.numberreviewcycles, 10);
+  let verdict = "";
+  if (days > 0 && norm.days > 0) {
+    const ratio = days / norm.days;
+    verdict = ratio >= 1.25 ? ` · <span class="rc-slow">this one took ${ratio >= 1.95 ? `${r1(ratio)}×` : `${Math.round((ratio - 1) * 100)}% longer than`} the typical time</span>`
+            : ratio <= 0.8  ? ` · <span class="rc-fast">this one was ${Math.round((1 - ratio) * 100)}% faster</span>`
+            : " · this one was about typical";
+    if (rounds > 0 && rounds - norm.rounds >= 2) verdict += `, with ${rounds - Math.round(norm.rounds)} more rounds`;
+  }
+  const tip = `Median plan-review days and rounds among the ${norm.n.toLocaleString()} loaded ${type} permits filed in the last ${REVIEW_PEER_YEARS} years that have finished review. Review days are only recorded once review completes, so permits still in review aren't counted.`;
+  return `<div class="review-compare" title="${esc(tip)}">${typical}${verdict}</div>`;
+}
+
 function timelineHTML(p) {
   // Six milestones instead of three. The intermediate dates were already in the payload
   // and never read: initialreviewcompletedate is on 81% of permits applied 2018+,
@@ -4572,6 +4802,7 @@ function openModal(pn) {
     ${cofoStatusHTML(p)}
     ${activityStatusHTML(p)}
     ${reviewStatsHTML(p)}
+    ${reviewCompareHTML(p)}
     ${luStatusHTML(p)}
     <div class="dr-docs" id="modal-dr"></div>
     <div class="modal-desc">${esc(p.description || "No description provided.")}</div>
@@ -4654,8 +4885,16 @@ document.getElementById("an-stats").addEventListener("click", e => toggleDesc(e.
 document.getElementById("an-stats").addEventListener("keydown", e => {
   if ((e.key === "Enter" || e.key === " ") && e.target.closest(".desc")) { e.preventDefault(); toggleDesc(e.target.closest(".desc")); }
 });
+// <details> toggle doesn't bubble, hence capture. Remembered per device, like the legend.
+document.getElementById("grid-view").addEventListener("toggle", e => {
+  if (e.target.id !== "soon-box") return;
+  streetSoonOpen = e.target.open;
+  saveJSON("chd-soon-open", streetSoonOpen);
+}, true);
 document.getElementById("grid-view").addEventListener("click", e => {
   if (e.target.closest(".empty-clear")) { clearAllFilters(); return; }
+  if (e.target.closest(".shared-add")) { adoptSharedWatch(); return; }
+  if (e.target.closest(".shared-close")) { clearFilter("shared"); return; }
   if (e.target.closest(".hint-dismiss")) {
     try { localStorage.setItem("chd-hint-nb", "1"); } catch { /* private browsing */ }
     e.target.closest(".grid-hint")?.remove();
@@ -6404,7 +6643,7 @@ document.getElementById("scope-large").addEventListener("click", () => setScope(
 // init reads the URL first, then localStorage. Before this only city/view/scope survived —
 // "Capitol Hill + In Progress + $10M+" produced a bare URL and reset on reload.
 const STATE_KEYS = ["city","view","scope","nb","status","use","type","minval","filed","sort","search",
-                    "watched","street","stalled","dormant","changed","quiet","proposal","layers","recent","group"];
+                    "watched","street","stalled","dormant","changed","quiet","proposal","sentback","layers","recent","group","watch"];
 function currentState() {
   const $ = id => document.getElementById(id);
   const layers = [];
@@ -6424,7 +6663,7 @@ function currentState() {
     sort:    $("sort-by")?.value || "",
     search:  $("search")?.value || "",
     watched: watchedOnly, street: streetWorkOnly, stalled: stalledOnly, dormant: dormantOnly,
-    changed: changedOnly, quiet: quietOnly, proposal: proposalOnly, group: groupBySite,
+    changed: changedOnly, quiet: quietOnly, proposal: proposalOnly, sentback: sentBackOnly, group: groupBySite,
     layers,
     recent:  recentMode ? recentCount : 0,
     theme:   currentTheme, themeChosen,
@@ -6458,6 +6697,10 @@ function syncState() {
     if (s.changed)            p.set("changed", "1");
     if (s.quiet)              p.set("quiet", "1");
     if (s.proposal)           p.set("proposal", "1");
+    if (s.sentback)           p.set("sentback", "1");
+    // A shared watchlist being viewed stays in the URL so a reload keeps it. Never stored:
+    // it belongs to the link, not to this browser.
+    if (sharedWatch)          p.set("watch", [...sharedWatch].join(","));
     if (s.group)              p.set("group", "site");
     if (s.layers.length)      p.set("layers", s.layers.join(","));
     if (s.recent)             p.set("recent", String(s.recent));
@@ -6532,6 +6775,7 @@ function activeFilterCount() {
   if ($("filter-minval")?.value && parseFloat($("filter-minval").value) !== MIN_VALUE) n++;
   n += (multiSelects["ms-status"]?.get().length ? 1 : 0) + (multiSelects["ms-use"]?.get().length ? 1 : 0);
   n += FLAGS.filter(([, get]) => get()).length;
+  if (sharedWatch) n++;
   if ($("search")?.value.trim()) n++;
   return n;
 }
@@ -6570,6 +6814,7 @@ function activeFilterChips() {
     const label = opt ? [...opt.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join("").trim() : k;
     chips.push({ key: `flag:${k}`, label });
   }
+  if (sharedWatch) chips.push({ key: "shared", label: `Shared watchlist (${sharedWatch.size.toLocaleString()})` });
   const q = $("search")?.value.trim();
   if (q) chips.push({ key: "search", label: `“${q}”` });
   return chips;
@@ -6602,6 +6847,7 @@ function clearFilter(key, { apply = true } = {}) {
   else if (key === "filed") $("filter-filed").value = "";
   else if (key === "minval") $("filter-minval").value = String(MIN_VALUE);
   else if (key === "search") $("search").value = "";
+  else if (key === "shared") sharedWatch = null;
   else if (key.startsWith("flag:")) {
     FLAGS.find(([k]) => k === key.slice(5))?.[2](false);
     syncFlagUI();
@@ -6746,6 +6992,8 @@ function getFilteredList() {
     if (changedOnly && !isChangedSinceVisit(p)) return false;
     if (quietOnly && !isQuiet(p)) return false;
     if (proposalOnly && !drProposalUrl(p)) return false;
+    if (sentBackOnly && !isLuSentBack(p)) return false;
+    if (sharedWatch && !isShared(p)) return false;
     if (!neighborhoodMatch(p, nbF)) return false;
     // For Bellevue permits without valuation (included by type), skip the value filter
     const cost = parseFloat(p.estprojectcost) || 0;
@@ -6959,6 +7207,7 @@ async function init() {
   // over an empty list and wrote &search=zzz into the address bar (2026-12-07).
   const urlHasFilter = urlParams.has("permit") || STATE_KEYS.some(k => !["city", "view", "scope"].includes(k) && urlParams.has(k));
   restoreFilterState(urlParams, urlHasFilter ? {} : stored);
+  sharedWatch = parseSharedWatch(urlParams.get("watch"));
   if (view && view !== "grid") setView(view);
   syncCityOnlyButtons();
   const initGen = dataGeneration;
@@ -7198,7 +7447,7 @@ document.getElementById("btn-group").addEventListener("click", () => {
   // is the exception: it rewrites its own label to confirm, which you can't read once the
   // panel is gone.
   panel.addEventListener("click", e => {
-    if (e.target.id !== "btn-copylink" && e.target.closest("button")) close();
+    if (e.target.id !== "btn-copylink" && e.target.id !== "btn-sharewatch" && e.target.closest("button")) close();
   });
 })();
 
@@ -7230,6 +7479,19 @@ document.getElementById("btn-copylink").addEventListener("click", async function
     btn.textContent = original; return;
   }
   setTimeout(() => { btn.textContent = original; }, 1400);
+});
+
+// Copy watchlist link: every starred permit number, for opening on another device or sending
+// to someone. Built fresh rather than from the address bar, which carries the current filters.
+document.getElementById("btn-sharewatch").addEventListener("click", async function () {
+  const btn = this, original = btn.textContent;
+  const pns = [...watchlist].sort();
+  const done = (t, ms = 1600) => { btn.textContent = t; setTimeout(() => { btn.textContent = original; }, ms); };
+  if (!pns.length) { done("Star a project first"); return; }
+  const url = `${location.origin}${location.pathname}?${currentCity === "bellevue" ? "city=bellevue&" : ""}watch=${pns.map(encodeURIComponent).join(",")}`;
+  try { await navigator.clipboard.writeText(url); }
+  catch { window.prompt("Copy this link:", url); btn.textContent = original; return; }
+  done(`✓ Copied ${pns.length.toLocaleString()} project${pns.length === 1 ? "" : "s"}`);
 });
 
 // The mobile mini-bar shows itself when the controls block scrolls out of view. Desktop
