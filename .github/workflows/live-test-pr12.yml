@@ -1,0 +1,22 @@
+name: Live data test for PR 12 (temporary)
+on:
+  push:
+    branches: [claude/live-test-pr12]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Serve the PR's page locally
+        run: (python3 -m http.server 8080 >/dev/null 2>&1 &) ; sleep 2; curl -sf -o /dev/null http://127.0.0.1:8080/ && echo served
+      - name: Health check on the PR's page with live data
+        run: |
+          set +e
+          CHROME_PATH=$(command -v google-chrome) node health-check.mjs http://127.0.0.1:8080/
+          echo "health-check exit $?"
+      - name: Probe the five features with live data
+        run: |
+          mkdir -p /tmp/p && cp .github/live-probe.mjs /tmp/p/ && cd /tmp/p && npm init -y >/dev/null && npm i puppeteer-core@23 >/dev/null 2>&1
+          CHROME_PATH=$(command -v google-chrome) node live-probe.mjs http://127.0.0.1:8080/
