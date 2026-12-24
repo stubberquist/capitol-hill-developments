@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Builds whats-new.html + feed.xml: notable permits (>= $5M value or >= 20 homes)
-# filed in Seattle or Bellevue in the last 7 days.
+# filed in Seattle or Bellevue in the last 7 days. Demolition permits are left out: Seattle stamps
+# a project's home count and value onto every permit in it, so the permit to tear down the old
+# building carries the new building's figures (7152049-DM, "Demolish multi-family apartment
+# building", was listed as $5.0M and 17 homes). The project is listed when a permit to build it
+# meets the threshold.
 # Run weekly by .github/workflows/refresh-sip.yml, after the data refresh steps.
 
 set -e
@@ -23,14 +27,14 @@ TOKEN="8TWYR3dr4BMUJcfxCbdwGw7pv"
 echo "Fetching notable Seattle filings since $SINCE..."
 curl -sf $CURL_TIMEOUTS -G "https://data.seattle.gov/resource/76t5-zqzr.json" \
   --data-urlencode "\$select=permitnum,originaladdress1,description,estprojectcost,housingunitsadded,applieddate" \
-  --data-urlencode "\$where=applieddate >= '$SINCE' AND (estprojectcost >= 5000000 OR housingunitsadded >= 20)" \
+  --data-urlencode "\$where=applieddate >= '$SINCE' AND (estprojectcost >= 5000000 OR housingunitsadded >= 20) AND permittypemapped <> 'Demolition'" \
   --data-urlencode "\$order=estprojectcost DESC" \
   --data-urlencode "\$limit=200" \
   --data-urlencode "\$\$app_token=$TOKEN" > "$TMP/seattle.json"
 
 echo "Fetching notable Bellevue filings since $SINCE..."
 curl -sf $CURL_TIMEOUTS -G "https://services1.arcgis.com/EYzEZbDhXZjURPbP/arcgis/rest/services/Bellevue_Permits/FeatureServer/0/query" \
-  --data-urlencode "where=APPLIEDDATE >= DATE '$SINCE' AND (VALUATION >= 5000000 OR DWELLINGUNITSCREATED >= 20)" \
+  --data-urlencode "where=APPLIEDDATE >= DATE '$SINCE' AND (VALUATION >= 5000000 OR DWELLINGUNITSCREATED >= 20) AND PERMITTYPE NOT IN ('BE','BC')" \
   --data-urlencode "outFields=PERMITNUMBER,SITEADDRESS,PROJECTDESCRIPTION,VALUATION,DWELLINGUNITSCREATED,APPLIEDDATE" \
   --data-urlencode "orderByFields=VALUATION DESC" \
   --data-urlencode "returnGeometry=false" \
@@ -142,7 +146,7 @@ page = f"""<!DOCTYPE html>
 </head>
 <body><div class="wrap">
 <h1>What's New This Week</h1>
-<div class="sub">Notable permits (≥ $5M or ≥ 20 homes) filed {e(since)} → {e(today)} ·
+<div class="sub">Notable permits (≥ $5M or ≥ 20 homes) filed {e(since)} → {e(today)}, not counting demolitions ·
   <a href="index.html">← back to the tracker</a> · <a href="feed.xml">RSS</a></div>
 {rows}
 </div></body></html>
@@ -176,7 +180,7 @@ feed = f"""<?xml version="1.0" encoding="UTF-8"?>
 <channel>
   <title>Puget Sound Large Developments — New Filings</title>
   <link>{SITE}/whats-new.html</link>
-  <description>Notable development permits (over $5M or 20+ homes) filed in Seattle and Bellevue in the last week</description>
+  <description>Notable development permits (over $5M or 20+ homes) filed in Seattle and Bellevue in the last week, not counting demolitions</description>
   <lastBuildDate>{now_rfc}</lastBuildDate>
 {feed_items}
 </channel>
