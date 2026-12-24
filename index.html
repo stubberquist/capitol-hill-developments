@@ -6201,7 +6201,7 @@ async function fetchSeattleAnalytics(largeOnly) {
   // Permitted: the planning office for the years it has in full, live permits for the rest (the
   // two agree where they overlap: 2,120 and 2,122 for January-June 2026). Finished: the planning
   // office only. The permit feed dates large completions months late or not at all; it had 2,183
-  // homes finished in that same half-year against the office's 4,061.
+  // homes finished in that same half-year against the office's 4,010.
   const live = (rows, yr) => +((rows || []).find(r => +r.year === yr)?.units || 0);
   const homesByYear = [];
   for (let yr = startYear; yr <= y; yr++) {
@@ -6437,9 +6437,17 @@ function makeChart(id, type, labels, data, opts = {}) {
   // fmtValue renders 0 as "—" (right for a missing value, wrong for an axis origin).
   const valueAxis = { beginAtZero: zero, stacked, max, ticks: tickFmt ? { callback: v => money && !v ? "$0" : tickFmt(v) } : {} };
   // Year labels stay horizontal everywhere; some charts rotated them 45° and some didn't.
+  // Chart.js thins labels from the left, which dropped the "2026 / to Jun" that explains the pale
+  // last bar, and every other name on the area chart. Short lists are thinned here instead,
+  // counting back from the last label; area names are never thinned.
+  const everyLabel = labels.length <= 12;
   const labelAxis = { grid: { display: false }, stacked,
-    ticks: { maxRotation: 0, autoSkipPadding: 8, font: { size: 11 },
-             callback(v, i) { const l = this.getLabelForValue(v); return partial && i === labels.length - 1 ? [l, partialTxt] : l; } } };
+    ticks: { maxRotation: 0, autoSkip: !everyLabel, autoSkipPadding: 8, font: { size: 11 },
+             callback(v, i) {
+               const l = this.getLabelForValue(v), fromEnd = labels.length - 1 - i;
+               if (everyLabel && !horizontal && fromEnd % Math.ceil(34 * labels.length / (this.chart.width - 50))) return "";
+               return partial && !fromEnd ? [l, partialTxt] : l;
+             } } };
   anCharts[id] = new Chart(document.getElementById(id), {
     type,
     data: { labels, datasets: ds },
@@ -6496,11 +6504,10 @@ function renderAnalytics(d) {
       desc: "Permit applications submitted since Jan 1." },
     { label: "Homes Permitted YTD",     cur: d.ytd.units,   prev: d.ytdPrior.units,   fmt: intFmt,
       note: vsNote(intFmt(d.ytdPrior.units)),
-      desc: "Homes in building permits issued this year, whatever year they were filed. All project sizes." },
+      desc: "Homes in building permits issued this year." },
     { label: "Total Project Value YTD", cur: d.ytd.value,   prev: d.ytdPrior.value,   fmt: fmtValue,
       note: vsNote(fmtValue(d.ytdPrior.value)),
-      desc: "Declared cost of building permits filed this year." +
-        (currentCity === "bellevue" ? "" : " Demolition and grading permits repeat the whole project's cost, so they are left out."),
+      desc: "Declared cost of building permits filed this year.",
       partial: valueGap,
       warn: valueGap
         ? `${valueGap} of ${d.majorValues.n} major projects filed this year have no value yet, so this total is too low to compare.`
@@ -6514,7 +6521,7 @@ function renderAnalytics(d) {
   if (pipeline != null) {
     cards.push({ label: "Homes Awaiting a Permit", cur: pipeline, prev: null, fmt: intFmt,
                  note: `in building permits filed since ${now.getFullYear() - 5}`,
-                 desc: "Homes proposed but not yet permitted. Some of these projects have stalled; the stage chart below shows how old they are." });
+                 desc: "Proposed but not yet permitted. Some have stalled." });
   }
 
   const mk = MARKET_DATA;
