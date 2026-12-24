@@ -34,5 +34,7 @@ jobs:
               print(c, "rent", d["rent"][c][-3:], "home", d["home"][c][-3:])
           print("mortgage", d["mortgage"][-3:])
           print("population through", d["pop"]["years"][-1], d["pop"]["value"][-1])
+          for k in ("jobs", "metroHomes"):
+              print(k, "through", d[k]["months"][-1], d[k]["value"][-3:]) if k in d else print(k, "MISSING")
           PY
           git diff --stat

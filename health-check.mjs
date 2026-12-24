@@ -90,7 +90,7 @@ const MAX_SITE_ADDRESSES = 40;
 // print — so a map rendering ZERO markers reported CLEAN. That is the third time this shape
 // has bitten the project (the dead Stalled filter, the watermarked CARTO tiles), and the
 // first where the probe already existed and its answer was simply discarded.
-// Markers sit around 5,900 and charts at 13; these are collapse detectors, not drift alarms.
+// Markers sit around 5,900 and charts at 17; these are collapse detectors, not drift alarms.
 const EXPECT_MAP = { markers: 1000, sites: 1000, drawn: 1 };
 const EXPECT_ANALYTICS = { charts: 8 };
 
@@ -419,12 +419,12 @@ if (interactive) {
   // Polls, like every other wait in this file. It used to be a flat 9 s sleep, which was
   // harmless while nothing asserted on the result — and became a false-alarm generator the
   // moment a chart-count floor was added, on a path that also got slower when chart.js moved
-  // to on-demand loading. Measured 1.0-1.5 s to all 13 charts; this allows 25 s, and settles
+  // to on-demand loading. Measured 1.0-1.5 s to all 13 charts (17 since 2026-12-24, 15 without the two metro series); this allows 25 s, and settles
   // for a moment after the last chart so a late one isn't counted mid-construction.
   for (let i = 0; i < 125; i++) {
     const st = await evaluate(`({ n: Object.keys(anCharts).length,
       failed: (document.getElementById("an-stats")?.textContent||"").includes("unavailable") })`).catch(() => null);
-    if (st && (st.failed || st.n >= 13)) break;
+    if (st && (st.failed || st.n >= 15)) break;
     await new Promise(r => setTimeout(r, 200));
   }
   await new Promise(r => setTimeout(r, 500));

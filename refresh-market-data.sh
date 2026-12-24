@@ -3,6 +3,7 @@
 #   - Zillow ZORI (rent index) + ZHVI (home value index), Seattle + Bellevue
 #   - FRED 30-year mortgage rate (monthly average of the weekly series)
 #   - FRED/Census metro population (Seattle-Tacoma-Bellevue MSA, annual)
+#   - FRED/BLS metro nonfarm jobs and FRED/Census metro homes permitted (same MSA, monthly)
 # The Zillow source CSVs are too large to fetch in the browser (~5MB / ~90MB),
 # so the series are baked in as a small constant.
 # Run weekly by .github/workflows/refresh-sip.yml; Zillow updates monthly.
@@ -44,6 +45,8 @@ ZORI_URL="https://files.zillowstatic.com/research/public_csvs/zori/City_zori_uc_
 ZHVI_URL="https://files.zillowstatic.com/research/public_csvs/zhvi/City_zhvi_uc_sfrcondo_tier_0.33_0.67_sm_sa_month.csv"
 MORTGAGE_URL="https://fred.stlouisfed.org/graph/fredgraph.csv?id=MORTGAGE30US"
 POP_URL="https://fred.stlouisfed.org/graph/fredgraph.csv?id=STWPOP"
+JOBS_URL="https://fred.stlouisfed.org/graph/fredgraph.csv?id=SEAT653NA"
+METRO_HOMES_URL="https://fred.stlouisfed.org/graph/fredgraph.csv?id=SEAT653BPPRIV"
 
 echo "Fetching Zillow ZORI (rent index)..."
 fetch "$ZORI_URL" $CURL_TIMEOUTS | grep -E '^RegionID|"?(Seattle|Bellevue)"?,city,WA' > "$TMP/zori.csv"
@@ -60,14 +63,26 @@ if ! fetch "$POP_URL" $CURL_TIMEOUTS > "$TMP/pop.csv"; then
   echo "::warning::FRED population (STWPOP) fetch failed after retries; keeping the population already embedded"
   : > "$TMP/pop.csv"
 fi
+# Same treatment for the two metro series: they are background to the page's own numbers, so
+# losing one for a week must not hold back the rest.
+echo "Fetching FRED metro jobs (SEAT653NA)..."
+if ! fetch "$JOBS_URL" $CURL_TIMEOUTS > "$TMP/jobs.csv"; then
+  echo "::warning::FRED metro jobs (SEAT653NA) fetch failed after retries; keeping the series already embedded"
+  : > "$TMP/jobs.csv"
+fi
+echo "Fetching FRED metro homes permitted (SEAT653BPPRIV)..."
+if ! fetch "$METRO_HOMES_URL" $CURL_TIMEOUTS > "$TMP/metro-homes.csv"; then
+  echo "::warning::FRED metro homes permitted (SEAT653BPPRIV) fetch failed after retries; keeping the series already embedded"
+  : > "$TMP/metro-homes.csv"
+fi
 
 DATE=$(date +%Y-%m-%d)
 
-python3 - "$HTML" "$DATE" "$TMP/zori.csv" "$TMP/zhvi.csv" "$TMP/mortgage.csv" "$TMP/pop.csv" << 'PYEOF'
+python3 - "$HTML" "$DATE" "$TMP/zori.csv" "$TMP/zhvi.csv" "$TMP/mortgage.csv" "$TMP/pop.csv" "$TMP/jobs.csv" "$TMP/metro-homes.csv" << 'PYEOF'
 import sys, re, csv, json
 from collections import defaultdict
 
-html_path, date, zori_path, zhvi_path, mortgage_path, pop_path = sys.argv[1:7]
+html_path, date, zori_path, zhvi_path, mortgage_path, pop_path, jobs_path, metro_path = sys.argv[1:9]
 MONTHS_KEPT = 120  # 10 years
 
 def load_series(path):
@@ -116,9 +131,9 @@ with open(html_path) as f:
 # Metro population: annual, thousands -> persons. An empty file means the fetch failed after
 # retries (see the shell above): carry the embedded population forward rather than lose the week.
 import os
+m = re.search(r'^const MARKET_DATA = (\{.*\});$', html, re.M)
+prev = json.loads(m.group(1)) if m else {}
 if os.path.getsize(pop_path) == 0:
-    m = re.search(r'^const MARKET_DATA = (\{.*\});$', html, re.M)
-    prev = json.loads(m.group(1)) if m else {}
     pop = prev.get("pop")
     if not pop or len(pop.get("years", [])) < 12:
         sys.exit("ERROR: population fetch failed and index.html has no usable population to keep")
@@ -130,6 +145,19 @@ else:
     pop_rows = pop_rows[-12:]  # 12 years -> 11 growth bars, chart keeps the last 10
     pop = {"years": [int(d[:4]) for d, _ in pop_rows], "value": [round(v * 1000) for _, v in pop_rows]}
 
+def metro_series(path, name, scale, keep):
+    """Monthly metro series, or the embedded copy if the fetch failed or came back unusable.
+    None (first run, nothing embedded yet) hides the chart rather than failing the refresh."""
+    if os.path.getsize(path) > 0:
+        rows = load_fred(path)[-keep:]
+        if len(rows) >= 36:
+            return {"months": [d[:7] for d, _ in rows], "value": [round(v * scale) for _, v in rows]}
+        print(f"::warning::{name}: only {len(rows)} usable rows, keeping the embedded series")
+    return prev.get(name)
+
+jobs = metro_series(jobs_path, "jobs", 1000, MONTHS_KEPT)
+metro_homes = metro_series(metro_path, "metroHomes", 1, MONTHS_KEPT + 11)  # +11: each point sums 12 months
+
 data = {
     "months": months,
     "rent": {c: [round(float(rent[c][m])) for m in common] for c in ("seattle", "bellevue")},
@@ -137,6 +165,10 @@ data = {
     "mortgage": mortgage,
     "pop": pop,
 }
+if jobs:
+    data["jobs"] = jobs
+if metro_homes:
+    data["metroHomes"] = metro_homes
 
 # Escape "<" (as the JS string escape backslash-u003c) so nothing can break out of
 # the script tag when the data is embedded in HTML.
@@ -161,4 +193,6 @@ with open(html_path, "w") as f:
     f.write(html)
 
 print(f"Done — {len(common)} months x 4 series + mortgage + population written to index.html (through {common[-1][:7]})")
+for name, series in (("metro jobs", jobs), ("metro homes permitted", metro_homes)):
+    print(f"{name}: " + (f"through {series['months'][-1]}" if series else "not available"))
 PYEOF
