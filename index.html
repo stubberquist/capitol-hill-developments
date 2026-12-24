@@ -1738,7 +1738,7 @@
       <div class="an-chart-card" id="card-cpu"><h3>Construction Cost per Unit</h3><p class="an-desc">Declared cost per home created, among permits that add housing — a rough gauge of how expensive building housing has become.</p><div class="chart-wrap"><canvas id="chart-cpu"></canvas></div></div>
       <div class="an-chart-card" id="card-outcomes"><h3>Permit Outcomes by Filing Year</h3><p class="an-desc">Where each year's applications ended up: issued, abandoned (cancelled, withdrawn, expired, or denied before issuance), or still in process. Recent years are naturally more pending.</p><div class="chart-wrap"><canvas id="chart-outcomes"></canvas></div></div>
       <div class="an-chart-card" id="card-adu"><h3>ADU &amp; Backyard Cottage Permits per Year</h3><p class="an-desc">Permits for accessory dwelling units — basement apartments and backyard cottages — identified from project descriptions. All project sizes, regardless of the $1M+ toggle.</p><div class="chart-wrap"><canvas id="chart-adu"></canvas></div></div>
-      <div class="an-chart-card" id="card-nbhd"><h3>Units Added by Area · Trailing 12 Months</h3><p class="an-desc">Homes created by permits filed in the last 12 months, by neighborhood. Boundaries follow the City Clerk&rsquo;s Neighborhood Map Atlas; each permit is counted once.</p><div class="chart-wrap"><canvas id="chart-nbhd"></canvas></div></div>
+      <div class="an-chart-card" id="card-nbhd"><h3>Units Added by Area · Trailing 12 Months</h3><p class="an-desc">Homes created by permits filed in the last 12 months, by neighborhood. Boundaries follow the City Clerk&rsquo;s Neighborhood Map Atlas; each permit is counted once, and demolition permits are left out.</p><div class="chart-wrap"><canvas id="chart-nbhd"></canvas></div></div>
       <div class="an-chart-card" id="card-builders"><h3>Who Built the Homes · 2015–2020</h3><p class="an-desc">Homes permitted by contractor, from SDCI&rsquo;s contractor field. Fixed to 2015&ndash;2020 on purpose: the city recorded a contractor on 30&ndash;39% of these permits through 2020 and only 2&ndash;5% since, so later years would rank who still gets recorded rather than who builds. Spelling variants of one company are merged; demolition records are excluded so a project&rsquo;s homes aren&rsquo;t counted twice. A partial record of the era, not a league table.</p><div class="chart-wrap"><canvas id="chart-builders"></canvas></div></div>
       <div class="an-chart-card" id="card-rent"><h3>Typical Asking Rent · 10 Years</h3><p class="an-desc">Zillow Observed Rent Index: the typical market-rate asking rent across all rental types, smoothed and seasonally adjusted.</p><div class="chart-wrap"><canvas id="chart-rent"></canvas></div><div class="an-src">Data: Zillow Research (ZORI)</div></div>
       <div class="an-chart-card" id="card-home"><h3>Typical Home Value · 10 Years</h3><p class="an-desc">Zillow Home Value Index: the typical value of mid-tier homes (35th–65th percentile), smoothed and seasonally adjusted. Dashed gray line: average 30-year mortgage rate (right axis).</p><div class="chart-wrap"><canvas id="chart-home"></canvas></div><div class="an-src">Data: Zillow Research (ZHVI) · FRED (mortgage rate)</div></div>
@@ -6089,8 +6089,10 @@ async function fetchSeattleAnalytics(largeOnly) {
                 "$group": "year", "$order": "year",
                 "$where": `applieddate >= '${startYear}-01-01' AND (${aduWhere})` })
       .catch(() => null),
+    // Demolition records are left out: each repeats the home count of the building replacing it,
+    // which had 3622 Woodland Park Ave N's 133 homes in Fremont's bar four times.
     soqlFetch({ "$select": "latitude, longitude, housingunitsadded",
-                "$where": `applieddate >= '${priorToday}' AND housingunitsadded > 0${scope}`,
+                "$where": `applieddate >= '${priorToday}' AND housingunitsadded > 0 AND permittypemapped <> 'Demolition'${scope}`,
                 "$limit": "10000" })
       .catch(() => null),
     // Cost per unit: only housing-creating permits, so office/commercial value doesn't inflate it
