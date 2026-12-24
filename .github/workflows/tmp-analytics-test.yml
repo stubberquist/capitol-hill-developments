@@ -5,17 +5,20 @@ on:
 permissions:
   contents: read
 jobs:
-  test:
+  probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - run: bash refresh-market-data.sh
-      - name: embed
-        run: |
-          echo "=====EMBED"; grep -E '^(// ── Market data|const MARKET_DATA)' index.html; echo "=====END"
-      - name: probe
-        run: |
-          mkdir /tmp/t && cp tmp-probe.mjs /tmp/t/ && python3 -m http.server 8123 >/dev/null 2>&1 &
-          sleep 3; cd /tmp/t && npm init -y >/dev/null && npm i puppeteer-core@24 >/dev/null 2>&1
+      - run: |
+          (python3 -m http.server 8123 >/dev/null 2>&1 &)
+          mkdir /tmp/t && cp tmp-probe.mjs /tmp/t/ && cd /tmp/t && npm init -y >/dev/null && npm i puppeteer-core@24 >/dev/null 2>&1
           CHROME_PATH=$(command -v google-chrome) node tmp-probe.mjs
+  health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - run: |
+          (python3 -m http.server 8123 >/dev/null 2>&1 &)
+          sleep 2; CHROME_PATH=$(command -v google-chrome) node health-check.mjs http://localhost:8123/; echo "HEALTH_EXIT $?"
