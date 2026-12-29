@@ -1571,7 +1571,7 @@
     <div class="stat"><div class="num" id="stat-total">—</div><div class="label">Projects</div></div>
     <div class="stat"><div class="num" id="stat-multifamily">—</div><div class="label">Multifamily</div></div>
     <div class="stat"><div class="num" id="stat-office">—</div><div class="label">Office / Mixed</div></div>
-    <div class="stat"><div class="num" id="stat-value">—</div><div class="label">Total Value</div></div>
+    <div class="stat" title="Declared cost on building permits. Demolition, grading and exemption permits repeat the whole project's cost, so they are left out."><div class="num" id="stat-value">—</div><div class="label">Building Value</div></div>
   </div>
 </header>
 
@@ -4096,6 +4096,11 @@ function statusLabel(key) {
 // header's $187B. The largest believable project in the data is $1.6B.
 const MAX_PLAUSIBLE_COST = 2e9;
 const costOf = p => { const n = parseFloat(p.estprojectcost) || 0; return n > MAX_PLAUSIBLE_COST ? 0 : n; };
+// The header total reads building permits only, the Analytics rule (SOQL_BUILDING). Seattle's
+// demolition, grading and exemption permits repeat the whole project's cost: on 2026-12-29 they
+// were $45.7B of the $133.1B shown, $32.6B of it demolition. Bellevue's rarely carry a value.
+const buildingCostOf = p => (p._city === "bellevue" ? /^B[EC]$/.test(p.permittypemapped || "")
+  : p.permittypemapped !== "Building") ? 0 : costOf(p);
 // HTML for a permit's value; safe to interpolate (fmtValue emits digits and symbols only).
 function costHTML(p) {
   const v = fmtValue(p.estprojectcost);
@@ -4427,12 +4432,13 @@ function groupSites(permits) {
     if (!rep) {
       rep = Object.assign(Object.create(Object.getPrototypeOf(p)), p);   // copy — never mutate allPermits
       rep._siteKey = k;
-      rep._siteN = 0; rep._siteMaxVal = 0; rep._siteNew = false; rep._siteChanged = false;
+      rep._siteN = 0; rep._siteMaxVal = 0; rep._siteBldVal = 0; rep._siteNew = false; rep._siteChanged = false;
       rep._siteAddrs = SITE_ADDRS.get(k) || new Set();   // the whole site's footprint, not just the filtered rows
       seen.set(k, rep); out.push(rep);
     }
     rep._siteN++;
     rep._siteMaxVal = Math.max(rep._siteMaxVal, costOf(p));
+    rep._siteBldVal = Math.max(rep._siteBldVal, buildingCostOf(p));
     if (isNewSinceVisit(p)) rep._siteNew = true;
     if (watchChanges[p.permitnum]) rep._siteChanged = true;
   }
@@ -7263,14 +7269,14 @@ function exportCSV() {
 
 // ── Stats ─────────────────────────────────────────────────────────────────────
 function updateStats(permits) {
-  // Grouped: count sites, and value each site once at its largest permit — the honest
+  // Grouped: count sites, and value each site once at its largest building permit — the honest
   // reading when SDCI has stamped one project's cost on every sub-permit.
   const list     = groupBySite ? groupSites(permits) : permits;
   const mf       = list.filter(p => getBuildingUse(p) === "multifamily").length;
   const office   = list.filter(p => ["office","mixed-use","commercial"].includes(getBuildingUse(p))).length;
   const totalVal = groupBySite
-    ? list.reduce((s, p) => s + (p._siteMaxVal || 0), 0)
-    : permits.reduce((s, p) => s + costOf(p), 0);
+    ? list.reduce((s, p) => s + (p._siteBldVal || 0), 0)
+    : permits.reduce((s, p) => s + buildingCostOf(p), 0);
 
   document.getElementById("stat-total").textContent       = list.length.toLocaleString();
   document.getElementById("stat-multifamily").textContent = mf.toLocaleString();

@@ -5,6 +5,12 @@
 # building carries the new building's figures (7152049-DM, "Demolish multi-family apartment
 # building", was listed as $5.0M and 17 homes). The project is listed when a permit to build it
 # meets the threshold.
+# Bellevue often publishes a big project with neither a value nor a home count, sometimes for
+# months (26 129236 BB, a six-story medical office, had both blank), so its major filings are
+# listed while both are blank: Major Commercial (BB, BA), Design Review (LD) and Master
+# Development Plan (LP). In the year to 2026-12-27 that was 15 permits, most of them towers,
+# offices, a school and a hotel. Preapplication (DB) and shoring (BV) permits stay out: with no
+# home count the first are mostly retaining walls, and the second repeat a project listed anyway.
 # Run weekly by .github/workflows/refresh-sip.yml, after the data refresh steps.
 
 set -e
@@ -34,7 +40,7 @@ curl -sf $CURL_TIMEOUTS -G "https://data.seattle.gov/resource/76t5-zqzr.json" \
 
 echo "Fetching notable Bellevue filings since $SINCE..."
 curl -sf $CURL_TIMEOUTS -G "https://services1.arcgis.com/EYzEZbDhXZjURPbP/arcgis/rest/services/Bellevue_Permits/FeatureServer/0/query" \
-  --data-urlencode "where=APPLIEDDATE >= DATE '$SINCE' AND (VALUATION >= 5000000 OR DWELLINGUNITSCREATED >= 20) AND PERMITTYPE NOT IN ('BE','BC')" \
+  --data-urlencode "where=APPLIEDDATE >= DATE '$SINCE' AND (VALUATION >= 5000000 OR DWELLINGUNITSCREATED >= 20 OR (PERMITTYPE IN ('BB','BA','LD','LP') AND (VALUATION IS NULL OR VALUATION = 0) AND (DWELLINGUNITSCREATED IS NULL OR DWELLINGUNITSCREATED = 0))) AND PERMITTYPE NOT IN ('BE','BC')" \
   --data-urlencode "outFields=PERMITNUMBER,SITEADDRESS,PROJECTDESCRIPTION,VALUATION,DWELLINGUNITSCREATED,APPLIEDDATE" \
   --data-urlencode "orderByFields=VALUATION DESC" \
   --data-urlencode "returnGeometry=false" \
@@ -112,10 +118,11 @@ rows = "".join(f"""
       <a href="{e(i['url'])}" target="_blank" rel="noopener">{e(i['num'])}</a>
       {f'<span class="val">{fmt_money(i["value"])}</span>' if i['value'] else ''}
       {f'<span class="units">{i["units"]} homes</span>' if i['units'] else ''}
+      {'' if i['value'] or i['units'] else '<span class="units">Major filing, no value listed yet</span>'}
     </div>
     <div class="addr">{e(i['addr'])} · filed {e(i['date'])}</div>
     <div class="desc">{e(i['desc'][:280])}</div>
-  </div>""" for i in items) or '<p class="empty">No filings over $5M or 20+ homes this week.</p>'
+  </div>""" for i in items) or '<p class="empty">No notable filings this week.</p>'
 
 page = f"""<!DOCTYPE html>
 <html lang="en">
@@ -146,7 +153,7 @@ page = f"""<!DOCTYPE html>
 </head>
 <body><div class="wrap">
 <h1>What's New This Week</h1>
-<div class="sub">Notable permits (≥ $5M or ≥ 20 homes) filed {e(since)} → {e(today)}, not counting demolitions ·
+<div class="sub">Notable permits (≥ $5M or ≥ 20 homes, plus major Bellevue filings with no value listed yet) filed {e(since)} → {e(today)}, not counting demolitions ·
   <a href="index.html">← back to the tracker</a> · <a href="feed.xml">RSS</a></div>
 {rows}
 </div></body></html>
@@ -163,7 +170,7 @@ def rfc822(d):
 def item_title(i):
     units = f" · {i['units']} homes" if i["units"] else ""
     # Bellevue rarely publishes a value; "$0" read as a free building.
-    lead = (fmt_money(i['value']) + units) if i['value'] else (units.lstrip(" ·") or "New filing")
+    lead = (fmt_money(i['value']) + units) if i['value'] else (units.lstrip(" ·") or "Major filing, no value listed yet")
     return f"{i['city']}: {lead} — {i['addr']}"
 
 feed_items = "".join(f"""
@@ -180,7 +187,7 @@ feed = f"""<?xml version="1.0" encoding="UTF-8"?>
 <channel>
   <title>Puget Sound Large Developments — New Filings</title>
   <link>{SITE}/whats-new.html</link>
-  <description>Notable development permits (over $5M or 20+ homes) filed in Seattle and Bellevue in the last week, not counting demolitions</description>
+  <description>Notable development permits (over $5M or 20+ homes, plus major Bellevue filings with no value listed yet) filed in Seattle and Bellevue in the last week, not counting demolitions</description>
   <lastBuildDate>{now_rfc}</lastBuildDate>
 {feed_items}
 </channel>
